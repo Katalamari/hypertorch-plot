@@ -50,11 +50,20 @@ def test_plotter_init_plotting_success(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_matplotlib.use.assert_called_once_with("Agg")
     mock_plt.style.use.assert_called_once_with("seaborn-v0_8-whitegrid")
 
+def test_plotter_init_chatring_success() -> None:
+    plt = Plotter._init_charting()
+    assert plt is not None
+
 
 def test_plotter_init_plotting_missing_raises_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Plotter, "_is_plotting_available", staticmethod(lambda: False))
     with pytest.raises(ImportError, match="Plotting dependencies are not available"):
         Plotter._init_plotting()
+
+def test_plotter_init_charting_missing_raises_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Plotter, "_is_plotting_available", staticmethod(lambda: False))
+    with pytest.raises(ImportError, match="Plotting dependencies are not available"):
+        Plotter._init_charting()
 
 
 """ String Formatting & Naming Helper Tests """
