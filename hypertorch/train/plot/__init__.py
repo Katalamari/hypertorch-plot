@@ -15,6 +15,6 @@ __all__ = [
     "LinePlotter",
     "LogParser",
     "Plotter",
+    "RadarPlotter",
     "ScatterPlotter",
-    "RadarPlotter"
 ]

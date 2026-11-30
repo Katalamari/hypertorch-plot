@@ -65,7 +65,8 @@ class RadarPlotter(Plotter):
             return []
         if len(targets) < 3:
             raise ValueError(
-                f"RadarPlotter requires at least 3 metrics to form a radar chart; got {len(targets)}."
+                "RadarPlotter requires at least 3 metrics "
+                f"to form a radar chart; got {len(targets)}."
             )
 
         comp_data = self._collect_composite_data(metrics_list, targets, self.SPLIT_NAME)
