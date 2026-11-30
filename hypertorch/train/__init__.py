@@ -17,6 +17,7 @@ from .plot.scatter_plotter import ScatterPlotter
 from .plot.bar_chart_plotter import BarChartPlotter
 from .plot.confusion_matrix_plotter import ConfusionMatrixPlotter
 from .plot.curve_graph_plotter import CurveGraphPlotter
+from .plot.radar_plotter import RadarPlotter
 
 logging.getLogger("lightning.pytorch").setLevel(logging.ERROR)
 
@@ -32,6 +33,7 @@ __all__ = [
     "MarkdownTableLogger",
     "MultiModelTrainer",
     "Plotter",
+    "RadarPlotter",
     "ScatterPlotter",
     "colorize_metric_value",
 ]

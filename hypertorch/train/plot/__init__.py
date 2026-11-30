@@ -6,6 +6,7 @@ from .scatter_plotter import ScatterPlotter
 from .bar_chart_plotter import BarChartPlotter
 from .confusion_matrix_plotter import ConfusionMatrixPlotter
 from .curve_graph_plotter import CurveGraphPlotter
+from .radar_plotter import RadarPlotter
 
 __all__ = [
     "BarChartPlotter",
@@ -15,4 +16,5 @@ __all__ = [
     "LogParser",
     "Plotter",
     "ScatterPlotter",
+    "RadarPlotter"
 ]
