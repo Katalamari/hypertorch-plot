@@ -24,15 +24,16 @@ class CurveGraphPlotter(Plotter):
         pr: bool = False,
         calibration: bool = False,
         cumulative: bool = False,
+        residuals: bool = False,
     ) -> None:
         """
         Renders evaluation curves from logged metrics.
-        Currently supports ROC, TOC, DET, Precision-Recall, Calibration, and Cumulative.
+        Currently supports ROC, TOC, DET, Precision-Recall, Calibration, Cumulative, and Residuals.
         """
-        if not any((roc, toc, det, pr, calibration, cumulative)):
+        if not any((roc, toc, det, pr, calibration, cumulative, residuals)):
             raise ValueError(
                 "At least one curve type "
-                "(roc, toc, det, pr, calibration, cumulative) must be enabled."
+                "(roc, toc, det, pr, calibration, cumulative, residuals) must be enabled."
             )
 
         self.roc: bool = roc
@@ -41,11 +42,17 @@ class CurveGraphPlotter(Plotter):
         self.pr: bool = pr
         self.calibration: bool = calibration
         self.cumulative: bool = cumulative
+        self.residuals: bool = residuals
 
     @property
     def _needs_threshold_metrics(self) -> bool:
         """Return True if any threshold-based curve (ROC, TOC, DET, PR, Cumulative) is enabled."""
         return any((self.roc, self.toc, self.det, self.pr, self.cumulative))
+
+    @property
+    def _needs_calibration_metrics(self) -> bool:
+        """Return True if any calibration-based curve (Calibration, Residuals) is enabled."""
+        return any((self.calibration, self.residuals))
 
     def _validate_curve_requirements(
         self,
@@ -69,7 +76,7 @@ class CurveGraphPlotter(Plotter):
                             "(tp_t*, fp_t*, tn_t*, fn_t*) keys."
                         )
 
-            if self.calibration:
+            if self._needs_calibration_metrics:
                 n_bins = self._detect_calibration_bins(m)
                 calibration_bins.append(n_bins)
                 if requested is not None:
@@ -130,13 +137,17 @@ class CurveGraphPlotter(Plotter):
                     if enabled
                 )
 
-        if self.calibration:
+        if self._needs_calibration_metrics:
             cal_split, cal_data = self._resolve_calibration_data(metrics_list, calibration_bins)
             if cal_data:
-                saved_plots.append(
-                    self._render_calibration(
-                        cal_data, cal_split, title_prefix, suffix, dest_dir, plt
-                    )
+                calibration_renderers = (
+                    (self.calibration, self._render_calibration),
+                    (self.residuals, self._render_residuals),
+                )
+                saved_plots.extend(
+                    render_fn(cal_data, cal_split, title_prefix, suffix, dest_dir, plt)
+                    for enabled, render_fn in calibration_renderers
+                    if enabled
                 )
 
         return saved_plots
@@ -160,7 +171,7 @@ class CurveGraphPlotter(Plotter):
         cls,
         metrics_list: list[ParsedMetrics],
         calibration_bins: list[int],
-    ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray, float | None]]]:
+    ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]]]:
         """Collect calibration metrics from the primary (test) split, falling back to val."""
         test_data = cls._collect_calibration_data(metrics_list, calibration_bins, cls.PRIMARY_SPLIT)
         if test_data:
@@ -266,13 +277,16 @@ class CurveGraphPlotter(Plotter):
         metrics_list: list[ParsedMetrics],
         calibration_bins: list[int],
         split_name: str,
-    ) -> list[tuple[str, np.ndarray, np.ndarray, float | None]]:
-        """Extract calibration (confidence, accuracy, optional ECE) per run for the split."""
-        collected: list[tuple[str, np.ndarray, np.ndarray, float | None]] = []
+    ) -> list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]]:
+        """Extract calibration (confidence, accuracy, optional bin counts & ECE) per run."""
+        collected: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]] = []
         for idx, (m, n_bins) in enumerate(zip(metrics_list, calibration_bins, strict=True)):
             confs = np.zeros(n_bins, dtype=float)
             accs = np.zeros(n_bins, dtype=float)
+            counts = np.zeros(n_bins, dtype=float)
+            has_counts = True
             complete = True
+
             for b in range(n_bins):
                 conf_val = cls._fetch_last_split_value(m, f"cal_conf_{b}", split_name)
                 acc_val = cls._fetch_last_split_value(m, f"cal_acc_{b}", split_name)
@@ -282,10 +296,19 @@ class CurveGraphPlotter(Plotter):
                 confs[b] = conf_val
                 accs[b] = acc_val
 
+                if f"cal_count_{b}" in m:
+                    cnt_val = cls._fetch_last_split_value(m, f"cal_count_{b}", split_name)
+                    if cnt_val is None:
+                        has_counts = False
+                    else:
+                        counts[b] = cnt_val
+                else:
+                    has_counts = False
+
             if complete:
                 ece = cls._fetch_last_split_value(m, "ece", split_name) if "ece" in m else None
                 label = m.experiment_name or f"run_{idx}"
-                collected.append((label, confs, accs, ece))
+                collected.append((label, confs, accs, counts if has_counts else None, ece))
 
         return collected
 
@@ -597,7 +620,7 @@ class CurveGraphPlotter(Plotter):
 
     def _render_calibration(
         self,
-        data: list[tuple[str, np.ndarray, np.ndarray, float | None]],
+        data: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]],
         split_name: str,
         title_prefix: str,
         suffix: str,
@@ -616,7 +639,7 @@ class CurveGraphPlotter(Plotter):
             label="Perfectly Calibrated",
         )
 
-        for idx, (run_label, confs, accs, ece) in enumerate(data):
+        for idx, (run_label, confs, accs, _, ece) in enumerate(data):
             order = np.argsort(confs)
             color = self.colourblind_palette[idx % len(self.colourblind_palette)]
             marker = self.marker_succession[idx % len(self.marker_succession)]
@@ -643,6 +666,109 @@ class CurveGraphPlotter(Plotter):
         ax.legend(loc="upper left", framealpha=0.85)
 
         out_path = dest_dir / f"CurveGraph_Calibration_{split_name}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
+    def _render_residuals(
+        self,
+        data: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]],
+        split_name: str,
+        title_prefix: str,
+        suffix: str,
+        dest_dir: Path,
+        plt: Any,
+    ) -> Path:
+        """Render and save a two-panel Binned Residuals plot."""
+        fig, (ax_res, ax_cnt) = plt.subplots(
+            2,
+            1,
+            figsize=(8.0, 6.8),
+            sharex=True,
+            gridspec_kw={"height_ratios": [3, 1]},
+        )
+
+        ax_res.axhline(
+            0.0,
+            linestyle="--",
+            color="#666666",
+            linewidth=1.2,
+            label="Zero Residual",
+        )
+
+        n_runs = len(data)
+        n_bins = len(data[0][1])
+        bar_width = (0.75 / max(n_bins, 1)) / max(n_runs, 1)
+        any_counts = False
+
+        for idx, (run_label, confs, accs, counts, ece) in enumerate(data):
+            order = np.argsort(confs)
+            confs_s = confs[order]
+            res_s = accs[order] - confs_s
+
+            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
+            marker = self.marker_succession[idx % len(self.marker_succession)]
+            offset = (idx - (n_runs - 1) / 2.0) * bar_width
+            legend_label = f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
+
+            ax_res.bar(
+                confs_s + offset,
+                res_s,
+                width=bar_width,
+                color=color,
+                edgecolor=color,
+                alpha=0.25,
+            )
+            ax_res.plot(
+                confs_s,
+                res_s,
+                color=color,
+                marker=marker,
+                markersize=5.0,
+                linewidth=1.8,
+                label=legend_label,
+            )
+
+            if counts is not None:
+                any_counts = True
+                ax_cnt.bar(
+                    confs_s + offset,
+                    counts[order],
+                    width=bar_width,
+                    color=color,
+                    edgecolor="black",
+                    linewidth=0.4,
+                    alpha=0.75,
+                )
+
+        if not any_counts:
+            ax_cnt.text(
+                0.5,
+                0.5,
+                "Sample counts (cal_count_*) not logged",
+                ha="center",
+                va="center",
+                transform=ax_cnt.transAxes,
+                fontsize=9,
+                color="#666666",
+            )
+            ax_cnt.set_yticks([])
+
+        ax_res.set_xlim(0.0, 1.0)
+        ax_res.set_ylabel("Residual (Accuracy - Confidence)")
+        ax_res.set_title(
+            f"{title_prefix} — Binned Residuals ({split_name.capitalize()})",
+            fontsize=12,
+            pad=10,
+        )
+        ax_res.legend(loc="best", framealpha=0.85)
+
+        ax_cnt.set_xlim(0.0, 1.0)
+        ax_cnt.set_xlabel("Mean Predicted Confidence")
+        ax_cnt.set_ylabel("Sample Count")
+
+        out_path = dest_dir / f"CurveGraph_Residuals_{split_name}_{suffix}.png"
         plt.tight_layout()
         plt.savefig(out_path, dpi=300, bbox_inches="tight")
         plt.close(fig)

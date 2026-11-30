@@ -67,7 +67,7 @@ class MulticlassCalibrationBinMetric(Metric):
         super().__init__()
         self.bin_idx = bin_idx
         self.num_bins = num_bins
-        self.mode = mode  # "conf" or "acc"
+        self.mode = mode
         self.add_state("total_conf", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("total_correct", default=torch.tensor(0.0), dist_reduce_fx="sum")
         self.add_state("count", default=torch.tensor(0.0), dist_reduce_fx="sum")
@@ -90,6 +90,8 @@ class MulticlassCalibrationBinMetric(Metric):
             self.count += mask.sum().float()
 
     def compute(self) -> Tensor:
+        if self.mode == "count":
+            return self.count
         if self.count == 0:
             midpoint = (self.bin_idx + 0.5) / self.num_bins
             return torch.tensor(midpoint, device=self.count.device)
@@ -121,16 +123,12 @@ def build_multiclass_curve_metrics(
             )
 
     for b_idx in range(num_bins):
-        metric_dict[f"cal_conf_{b_idx}"] = MulticlassCalibrationBinMetric(
-            bin_idx=b_idx,
-            num_bins=num_bins,
-            mode="conf",
-        )
-        metric_dict[f"cal_acc_{b_idx}"] = MulticlassCalibrationBinMetric(
-            bin_idx=b_idx,
-            num_bins=num_bins,
-            mode="acc",
-        )
+        for mode in ("conf", "acc", "count"):
+            metric_dict[f"cal_{mode}_{b_idx}"] = MulticlassCalibrationBinMetric(
+                bin_idx=b_idx,
+                num_bins=num_bins,
+                mode=mode,
+            )
 
     return MetricCollection(metric_dict)
 
@@ -244,7 +242,7 @@ def main() -> None:
 
     print("Generating curve plots (ROC, TOC, DET, PR, Calibration)...")
     plotter = CurveGraphPlotter(
-        roc=True, toc=True, det=True, pr=True, calibration=True, cumulative=True
+        roc=True, toc=True, det=True, pr=True, calibration=True, cumulative=True, residuals=True
     )
     saved_plots = plotter.plot(parsed_runs)
 

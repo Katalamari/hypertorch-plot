@@ -61,14 +61,18 @@ def _make_calibration_frames(
     num_bins: int = 4,
     splits: tuple[str, ...] = ("val", "test"),
     include_ece: bool = True,
+    include_counts: bool = True,
 ) -> dict[str, pd.DataFrame]:
     """Create calibration bin DataFrames across requested splits."""
     frames: dict[str, pd.DataFrame] = {}
     for b in range(num_bins):
         conf = (b + 0.5) / num_bins
         acc = min(1.0, conf * 0.95)
+        count = float((b + 1) * 25)
         frames[f"cal_conf_{b}"] = _make_df([(0, s, conf) for s in splits])
         frames[f"cal_acc_{b}"] = _make_df([(0, s, acc) for s in splits])
+        if include_counts:
+            frames[f"cal_count_{b}"] = _make_df([(0, s, count) for s in splits])
 
     if include_ece:
         frames["ece"] = _make_df([(0, s, 0.042) for s in splits])
@@ -83,6 +87,7 @@ def _make_curve_metrics(
     include_thresholds: bool = True,
     include_calibration: bool = True,
     include_ece: bool = True,
+    include_counts: bool = True,
     num_thresholds: int = 5,
     num_bins: int = 4,
 ) -> MagicMock:
@@ -96,6 +101,7 @@ def _make_curve_metrics(
                 num_bins=num_bins,
                 splits=splits,
                 include_ece=include_ece,
+                include_counts=include_counts,
             )
         )
 
@@ -118,7 +124,6 @@ def test_detect_threshold_count_valid(tmp_path: Path) -> None:
 
 
 def test_detect_threshold_count_raises_on_incomplete_or_missing(tmp_path: Path) -> None:
-    # Missing fn_t1
     frames = {
         "tp_t0": _make_df([(0, "test", 10.0)]),
         "fp_t0": _make_df([(0, "test", 2.0)]),
@@ -132,7 +137,6 @@ def test_detect_threshold_count_raises_on_incomplete_or_missing(tmp_path: Path) 
     with pytest.raises(ValueError, match="does not contain complete thresholded"):
         CurveGraphPlotter._detect_threshold_count(parsed)
 
-    # No threshold keys at all
     unrelated = _make_parsed_metrics(
         {"loss": _make_df([(0, "test", 0.5)])},
         experiment_name="no_thresh",
@@ -152,7 +156,6 @@ def test_detect_calibration_bins_raises_on_incomplete_or_missing(tmp_path: Path)
         "cal_conf_0": _make_df([(0, "test", 0.25)]),
         "cal_acc_0": _make_df([(0, "test", 0.20)]),
         "cal_conf_1": _make_df([(0, "test", 0.75)]),
-        # missing cal_acc_1
     }
     parsed = _make_parsed_metrics(frames, experiment_name="broken_cal", experiment_dir=tmp_path)
     with pytest.raises(ValueError, match="does not contain complete calibration"):
@@ -187,11 +190,19 @@ def test_fetch_last_split_value_returns_none_when_filtered_df_empty(tmp_path: Pa
 
 def test_plot_all_curves_prefers_test_over_val(tmp_path: Path) -> None:
     parsed = _make_curve_metrics(tmp_path, experiment_name="gcn_all", splits=("val", "test"))
-    plotter = CurveGraphPlotter(roc=True, toc=True, det=True, pr=True, calibration=True, cumulative=True)
+    plotter = CurveGraphPlotter(
+        roc=True,
+        toc=True,
+        det=True,
+        pr=True,
+        calibration=True,
+        cumulative=True,
+        residuals=True,
+    )
 
     saved = plotter.plot(parsed)
 
-    assert len(saved) == 6
+    assert len(saved) == 7
     names = {p.name for p in saved}
     assert names == {
         "CurveGraph_ROC_test_gcn_all.png",
@@ -199,7 +210,8 @@ def test_plot_all_curves_prefers_test_over_val(tmp_path: Path) -> None:
         "CurveGraph_DET_test_gcn_all.png",
         "CurveGraph_TOC_test_gcn_all.png",
         "CurveGraph_Calibration_test_gcn_all.png",
-        "CurveGraph_Cumulative_test_gcn_all.png"
+        "CurveGraph_Cumulative_test_gcn_all.png",
+        "CurveGraph_Residuals_test_gcn_all.png",
     }
     for path in saved:
         assert path.exists()
@@ -229,6 +241,7 @@ def test_plot_calibration_only_without_ece(tmp_path: Path) -> None:
         include_thresholds=False,
         include_calibration=True,
         include_ece=False,
+        include_counts=False,
     )
     plotter = CurveGraphPlotter(calibration=True)
 
@@ -236,6 +249,44 @@ def test_plot_calibration_only_without_ece(tmp_path: Path) -> None:
 
     assert len(saved) == 1
     assert saved[0].name == "CurveGraph_Calibration_test_cal_no_ece.png"
+    assert saved[0].exists()
+
+
+def test_plot_residuals_only_without_counts_or_ece(tmp_path: Path) -> None:
+    parsed = _make_curve_metrics(
+        tmp_path,
+        experiment_name="res_no_counts",
+        include_thresholds=False,
+        include_calibration=True,
+        include_ece=False,
+        include_counts=False,
+    )
+    plotter = CurveGraphPlotter(residuals=True)
+
+    saved = plotter.plot(parsed)
+
+    assert len(saved) == 1
+    assert saved[0].name == "CurveGraph_Residuals_test_res_no_counts.png"
+    assert saved[0].exists()
+
+
+def test_plot_residuals_when_count_missing_for_split(tmp_path: Path) -> None:
+    frames = {
+        "cal_conf_0": _make_df([(0, "test", 0.25)]),
+        "cal_acc_0": _make_df([(0, "test", 0.20)]),
+        "cal_count_0": _make_df([(0, "test", 40.0)]),
+        "cal_conf_1": _make_df([(0, "test", 0.75)]),
+        "cal_acc_1": _make_df([(0, "test", 0.70)]),
+        # Present in metric names, but missing from the "test" split
+        "cal_count_1": _make_df([(0, "val", 60.0)]),
+    }
+    parsed = _make_parsed_metrics(frames, experiment_name="partial_counts", experiment_dir=tmp_path)
+    plotter = CurveGraphPlotter(residuals=True)
+
+    saved = plotter.plot(parsed)
+
+    assert len(saved) == 1
+    assert saved[0].name == "CurveGraph_Residuals_test_partial_counts.png"
     assert saved[0].exists()
 
 
@@ -252,11 +303,11 @@ def test_plot_pr_only_without_roc(tmp_path: Path) -> None:
 
 def test_plot_multi_run_comparison(tmp_path: Path) -> None:
     runs = [_make_curve_metrics(tmp_path, experiment_name=f"model_{i}") for i in range(3)]
-    plotter = CurveGraphPlotter(roc=True, pr=True, calibration=True)
+    plotter = CurveGraphPlotter(roc=True, pr=True, calibration=True, residuals=True)
 
     saved = plotter.plot(runs, output_dir=tmp_path)
 
-    assert len(saved) == 3
+    assert len(saved) == 4
     for path in saved:
         assert path.parent == tmp_path / "plots" / "comparison"
         assert path.name.endswith("_comparison.png")
