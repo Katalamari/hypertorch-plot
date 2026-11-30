@@ -84,7 +84,6 @@ class BarChartPlotter(Plotter):
         saved_plots: list[Path] = []
 
         for split_name in ("val", "test"):
-            # 1. Consolidated Collection Plot (Horizontal subplots per metric, sorted individually)
             coll_path = self._render_split_collection(
                 split_name=split_name,
                 targets=targets,
@@ -97,7 +96,6 @@ class BarChartPlotter(Plotter):
             if coll_path is not None:
                 saved_plots.append(coll_path)
 
-            # 2. Comprehensive Multi-Metric Plot (Vertical grouped columns per model)
             if len(targets) > 1:
                 comp_data = self._collect_composite_data(metrics_list, targets, split_name)
                 if comp_data:
