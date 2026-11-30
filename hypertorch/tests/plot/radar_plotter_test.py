@@ -97,12 +97,16 @@ def _make_radar_metrics(
     scores: dict[str, float] | None = None,
 ) -> MagicMock:
     """Create a ParsedMetrics with scalar evaluation metrics across requested splits."""
-    vals = scores if scores is not None else {
-        "accuracy": 0.85,
-        "f1": 0.82,
-        "auc": 0.91,
-        "precision": 0.84,
-    }
+    vals = (
+        scores
+        if scores is not None
+        else {
+            "accuracy": 0.85,
+            "f1": 0.82,
+            "auc": 0.91,
+            "precision": 0.84,
+        }
+    )
     frames: dict[str, pd.DataFrame] = {}
     for key, val in vals.items():
         rows: list[tuple[int, str, float]] = []
