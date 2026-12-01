@@ -18,6 +18,7 @@ from .plot.bar_chart_plotter import BarChartPlotter
 from .plot.confusion_matrix_plotter import ConfusionMatrixPlotter
 from .plot.curve_graph_plotter import CurveGraphPlotter
 from .plot.radar_plotter import RadarPlotter
+from .plot.splits_plotter import SplitsPlotter
 
 logging.getLogger("lightning.pytorch").setLevel(logging.ERROR)
 
@@ -35,5 +36,6 @@ __all__ = [
     "Plotter",
     "RadarPlotter",
     "ScatterPlotter",
+    "SplitsPlotter",
     "colorize_metric_value",
 ]

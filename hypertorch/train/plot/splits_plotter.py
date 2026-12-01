@@ -333,7 +333,6 @@ class SplitsPlotter(Plotter):
         """Render 100% stacked bar charts comparing FALSE vs. TRUE across score groups."""
         n_plots = len(data)
         n_cols, n_rows = self._calculate_grid_dims(n_plots)
-        max_groups = max(len(neg) for _, neg, _ in data)
 
         fig, axes = plt.subplots(
             n_rows,
@@ -357,11 +356,7 @@ class SplitsPlotter(Plotter):
             for g in range(n_groups):
                 heights = np.array([neg_pct[g], pos_pct[g]])
                 color = self.GROUP_PALETTE[g % len(self.GROUP_PALETTE)]
-                group_label = (
-                    f"Group {g + 1} (Low)"
-                    if g == 0
-                    else (f"Group {g + 1} (High)" if g == n_groups - 1 else f"Group {g + 1}")
-                )
+                group_label = f"Group {g + 1}"
                 ax.bar(
                     x_pos,
                     heights,
@@ -401,13 +396,12 @@ class SplitsPlotter(Plotter):
         fig.legend(
             handles[::-1],
             labels[::-1],
-            title=f"Score Groups (1–{max_groups})",
             bbox_to_anchor=(1.02, 0.92),
             loc="upper left",
             frameon=True,
         )
         fig.suptitle(
-            f"{title_prefix} — Split Groups ({split_name.capitalize()})",
+            f"{title_prefix} — Split Groups — ({split_name.capitalize()})",
             fontsize=13,
             fontweight="bold",
             y=1.01,
@@ -452,12 +446,15 @@ class SplitsPlotter(Plotter):
             # Left panel: absolute sample counts and split share
             bottoms_vol = np.zeros(len(ordered_splits), dtype=float)
             bottoms_bal = np.zeros(len(ordered_splits), dtype=float)
-            row_pcts = np.divide(
-                matrix,
-                split_totals[:, None],
-                out=np.zeros_like(matrix),
-                where=split_totals[:, None] != 0,
-            ) * 100.0
+            row_pcts = (
+                np.divide(
+                    matrix,
+                    split_totals[:, None],
+                    out=np.zeros_like(matrix),
+                    where=split_totals[:, None] != 0,
+                )
+                * 100.0
+            )
 
             for c in range(n_classes):
                 color = self.colourblind_palette[c % len(self.colourblind_palette)]
