@@ -53,10 +53,7 @@ def _make_dataset_split_frames(
     scale_by_split = {"train": 70.0, "val": 10.0, "test": 20.0}
     frames: dict[str, pd.DataFrame] = {}
     for c in range(num_classes):
-        rows = [
-            (0, s, scale_by_split.get(s, 15.0) * (c + 1))
-            for s in splits
-        ]
+        rows = [(0, s, scale_by_split.get(s, 15.0) * (c + 1)) for s in splits]
         frames[f"split_class_{c}"] = _make_df(rows)
     return frames
 
@@ -261,7 +258,9 @@ def test_plot_multi_run_grid_and_zero_totals(tmp_path: Path) -> None:
 
 
 def test_plot_without_subfolder(tmp_path: Path) -> None:
-    parsed = _make_splits_metrics(tmp_path, experiment_name="flat_run", include_dataset_splits=False)
+    parsed = _make_splits_metrics(
+        tmp_path, experiment_name="flat_run", include_dataset_splits=False
+    )
     out_dir = tmp_path / "custom_out"
     out_dir.mkdir()
 
