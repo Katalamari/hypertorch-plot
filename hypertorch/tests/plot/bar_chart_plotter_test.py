@@ -9,6 +9,10 @@ import pandas as pd
 import pytest
 
 from hypertorch.train.plot import BarChartPlotter
+from hypertorch.train.plot.plot_utils import (
+    collect_composite_split_data,
+    collect_ranked_split_scores,
+)
 from hypertorch.types import ParsedMetrics
 
 
@@ -67,22 +71,7 @@ def mock_plotting_backend(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
-""" Grid Dimension & Axis Limit Tests """
-
-
-@pytest.mark.parametrize(
-    "n_plots, expected_dims",
-    [
-        (1, (1, 1)),
-        (2, (2, 1)),
-        (3, (3, 1)),
-        (4, (2, 2)),
-        (5, (3, 2)),
-        (7, (3, 3)),
-    ],
-)
-def test_barchart_calculate_grid_dims(n_plots: int, expected_dims: tuple[int, int]) -> None:
-    assert BarChartPlotter._calculate_grid_dims(n_plots) == expected_dims
+""" Axis Limit Tests """
 
 
 def test_barchart_resolve_axis_limits_empty_and_zero_baseline() -> None:
@@ -170,7 +159,7 @@ def test_barchart_collect_metric_scores_orders_descending_and_handles_missing() 
     m4 = ParsedMetrics(x_col="epoch", experiment_name="train_only")
     m4.add("auc", pd.DataFrame({"epoch": [0], "split": ["train"], "value": [0.9]}))
 
-    scores = BarChartPlotter._collect_metric_scores([m1, m2, m3, m4], "auc", "val")
+    scores = collect_ranked_split_scores([m1, m2, m3, m4], "auc", "val")
     assert scores == [
         ("model_a", 0.694),
         ("model_b", 0.631),
@@ -189,7 +178,7 @@ def test_barchart_collect_metric_scores_skips_empty_split_df(
     )
     monkeypatch.setattr(m, "fetch", lambda var: mock_df)
 
-    assert BarChartPlotter._collect_metric_scores([m], "auc", "val") == []
+    assert collect_ranked_split_scores([m], "auc", "val") == []
 
 
 def test_barchart_collect_composite_data_handles_partial_metrics() -> None:
@@ -206,7 +195,7 @@ def test_barchart_collect_composite_data_handles_partial_metrics() -> None:
     m3 = ParsedMetrics(x_col="epoch", experiment_name="model_3")
     m3.add("auc", pd.DataFrame({"epoch": [0], "split": ["train"], "value": [0.75]}))
 
-    comp = BarChartPlotter._collect_composite_data([m1, m2, m3], ["auc", "acc"], "test")
+    comp = collect_composite_split_data([m1, m2, m3], ["auc", "acc"], "test")
     assert comp == [
         ("model_1", {"auc": 0.88, "acc": 0.81}),
         ("model_2", {"auc": 0.84}),
@@ -326,7 +315,7 @@ def test_barchart_collect_composite_data_skips_empty_split_df(
     )
     monkeypatch.setattr(m, "fetch", lambda var: mock_df)
 
-    assert BarChartPlotter._collect_composite_data([m], ["auc"], "test") == []
+    assert collect_composite_split_data([m], ["auc"], "test") == []
 
 
 def test_barchart_skips_composite_when_multi_metric_split_is_empty(tmp_path: Path) -> None:

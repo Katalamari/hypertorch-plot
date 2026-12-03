@@ -1,11 +1,21 @@
 from collections.abc import Sequence
-import math
 from pathlib import Path
 from typing import Any
 import warnings
 
 import numpy as np
 
+from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
+    collect_composite_split_data,
+    format_label,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_target_metrics,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -49,8 +59,8 @@ class RadarPlotter(Plotter):
             ImportError: If matplotlib is not installed.
         """
         plt = self._init_charting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
         if len(metrics_list) == 1:
             warnings.warn(
@@ -60,7 +70,7 @@ class RadarPlotter(Plotter):
                 stacklevel=2,
             )
 
-        targets = self._resolve_target_metrics(metrics_list, metric_names)
+        targets = resolve_target_metrics(metrics_list, metric_names)
         if not targets:
             return []
         if len(targets) < 3:
@@ -69,15 +79,15 @@ class RadarPlotter(Plotter):
                 f"to form a radar chart; got {len(targets)}."
             )
 
-        comp_data = self._collect_composite_data(metrics_list, targets, self.SPLIT_NAME)
+        comp_data = collect_composite_split_data(metrics_list, targets, self.SPLIT_NAME)
         if not comp_data:
             return []
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = self._resolve_run_naming(is_multi, first_run_name)
-        dest_dir = self._resolve_dest_dir(
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -121,46 +131,6 @@ class RadarPlotter(Plotter):
 
         return saved_plots
 
-    @staticmethod
-    def _calculate_grid_dims(n_plots: int) -> tuple[int, int]:
-        """Calculate (n_cols, n_rows) grid dimensions scaling as square-ish grids."""
-        n_cols = math.ceil(math.sqrt(n_plots))
-        n_rows = math.ceil(n_plots / n_cols)
-        return n_cols, n_rows
-
-    @classmethod
-    def _collect_composite_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        targets: list[str],
-        split_name: str,
-    ) -> list[tuple[str, dict[str, float]]]:
-        """Collect final target metric values for one split per model."""
-        comp_data: list[tuple[str, dict[str, float]]] = []
-
-        for run_idx, m in enumerate(metrics_list):
-            run_label = m.experiment_name or f"run_{run_idx}"
-            model_metrics: dict[str, float] = {}
-
-            for var_name in targets:
-                if var_name not in m:
-                    continue
-
-                df = m.fetch(var_name)
-                splits = [str(s) for s in df["split"].unique()]
-                matched = next((s for s in splits if split_name in s.lower()), None)
-                if matched is None:
-                    continue
-
-                split_df = df[df["split"] == matched]
-                if not split_df.empty:
-                    model_metrics[var_name] = float(split_df["value"].iloc[-1])
-
-            if model_metrics:
-                comp_data.append((run_label, model_metrics))
-
-        return comp_data
-
     def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
         """Calculate dynamic zoom or zero-anchored radial axis bounds."""
         if not values:
@@ -191,7 +161,7 @@ class RadarPlotter(Plotter):
         ax.set_theta_offset(np.pi / 2)
         ax.set_theta_direction(-1)
         ax.set_xticks(angles[:-1])
-        ax.set_xticklabels([self._format_label(m) for m in targets], fontsize=label_fontsize)
+        ax.set_xticklabels([format_label(m) for m in targets], fontsize=label_fontsize)
         ax.tick_params(axis="x", pad=8)
         ax.set_ylim(r_bounds[0], r_bounds[1])
         ax.set_rlabel_position(30)
@@ -218,7 +188,7 @@ class RadarPlotter(Plotter):
     ) -> Path:
         """Render each model's test metrics in its own radar subplot arranged in a grid."""
         n_plots = len(comp_data)
-        n_cols, n_rows = self._calculate_grid_dims(n_plots)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
         angles = self._build_closed_angles(len(targets))
 
         fig, axes = plt.subplots(

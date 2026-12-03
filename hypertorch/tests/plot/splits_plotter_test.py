@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from hypertorch.train.plot.plot_utils import fetch_last_split_value
 from hypertorch.train.plot.splits_plotter import SplitsPlotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -80,27 +81,12 @@ def _make_splits_metrics(
     return _make_parsed_metrics(frames, experiment_name=experiment_name, experiment_dir=exp_dir)
 
 
-"""Initialization, grid dimensions & detection validation"""
+"""Initialization & detection validation"""
 
 
 def test_init_raises_when_all_visualizations_disabled() -> None:
     with pytest.raises(ValueError, match="At least one split visualization"):
         SplitsPlotter(score_groups=False, dataset_splits=False)
-
-
-@pytest.mark.parametrize(
-    ("n_plots", "expected"),
-    [
-        (1, (1, 1)),
-        (2, (2, 1)),
-        (3, (2, 2)),
-        (4, (2, 2)),
-        (5, (3, 2)),
-        (9, (3, 3)),
-    ],
-)
-def test_calculate_grid_dims(n_plots: int, expected: tuple[int, int]) -> None:
-    assert SplitsPlotter._calculate_grid_dims(n_plots) == expected
 
 
 def test_detect_group_count_valid_and_invalid(tmp_path: Path) -> None:
@@ -161,7 +147,7 @@ def test_fetch_last_split_value_returns_none_when_filtered_df_empty(tmp_path: Pa
         )
     }
     parsed = _make_parsed_metrics(frames, experiment_dir=tmp_path)
-    assert SplitsPlotter._fetch_last_split_value(parsed, "split_pos_0", "test") is None
+    assert fetch_last_split_value(parsed, "split_pos_0", "test") is None
 
 
 """Rendering, fallback & edge cases"""

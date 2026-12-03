@@ -4,7 +4,18 @@ from pathlib import Path
 from typing import Any
 import warnings
 
-
+from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
+    fetch_last_split_value,
+    find_matching_split,
+    format_label,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_target_metrics,
+    sanitize,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -34,13 +45,13 @@ class ScatterPlotter(Plotter):
             saved_plots: List of file paths to saved scatter plot PNG files.
 
         Raises:
-            ImportError: If matplotlib or seaborn is not installed.
+            ImportError: If matplotlib is not installed.
             ValueError: If metrics validation fails or no valid data is found.
         """
         plt = self._init_plotting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
-        targets = self._resolve_target_metrics(metrics_list, metric_names)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+        targets = resolve_target_metrics(metrics_list, metric_names)
 
         if not targets:
             return []
@@ -49,7 +60,7 @@ class ScatterPlotter(Plotter):
         if not metric_data:
             return []
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         palette = self.colourblind_palette
 
         comparison_metrics, single_run_metrics = self._partition_metrics(metric_data)
@@ -90,29 +101,6 @@ class ScatterPlotter(Plotter):
 
         return saved_plots
 
-    @staticmethod
-    def _calculate_grid_dims(n_plots: int) -> tuple[int, int]:
-        """
-        Calculate balanced grid dimensions dynamically based on subplot count.
-
-        Args:
-            n_plots: Total number of subplots to place on the canvas.
-
-        Returns:
-            dims: Tuple of (n_cols, n_rows) defining the grid layout.
-        """
-        match n_plots:
-            case 1:
-                return 1, 1
-            case 2:
-                return 2, 1
-            case 3:
-                return 3, 1
-            case 4:
-                return 2, 2
-            case _:
-                return 3, math.ceil(n_plots / 3)
-
     @classmethod
     def _collect_generalization_data(
         cls,
@@ -142,18 +130,8 @@ class ScatterPlotter(Plotter):
 
                 df = m.fetch(var_name)
                 splits = [str(s) for s in df["split"].unique()]
-
-                train_split = next((s for s in splits if s.lower() == "train"), None)
-                if train_split is None:
-                    train_split = next((s for s in splits if "train" in s.lower()), None)
-
-                val_split = next(
-                    (s for s in splits if s.lower() in {"val", "validation"}),
-                    None,
-                )
-                if val_split is None:
-                    val_split = next((s for s in splits if "val" in s.lower()), None)
-
+                train_split = find_matching_split(splits, "train", exact_aliases=("train",))
+                val_split = find_matching_split(splits, "val", exact_aliases=("val", "validation"))
                 run_label = m.experiment_name or f"run_{run_idx}"
 
                 if train_split is not None and val_split is None:
@@ -177,14 +155,12 @@ class ScatterPlotter(Plotter):
                 if train_split is None or val_split is None:
                     continue
 
-                df_train = df[df["split"] == train_split]
-                df_val = df[df["split"] == val_split]
-
-                if df_train.empty or df_val.empty:
+                final_train = fetch_last_split_value(m, var_name, "train", exact_aliases=("train",))
+                final_val = fetch_last_split_value(
+                    m, var_name, "val", exact_aliases=("val", "validation")
+                )
+                if final_train is None or final_val is None:
                     continue
-
-                final_train = float(df_train["value"].iloc[-1])
-                final_val = float(df_val["value"].iloc[-1])
 
                 run_matches[run_idx] = (run_label, final_train, final_val)
 
@@ -280,7 +256,7 @@ class ScatterPlotter(Plotter):
         ax.set_xlim(lim_min, lim_max)
         ax.set_ylim(lim_min, lim_max)
 
-        label_name = self._format_label(var_name)
+        label_name = format_label(var_name)
         ax.set_title(f"{label_name}", fontsize=12, pad=10)
         ax.set_xlabel(f"Train {label_name}", fontsize=10)
         ax.set_ylabel(f"Val {label_name}", fontsize=10)
@@ -317,7 +293,7 @@ class ScatterPlotter(Plotter):
         Returns:
             saved_plots: List of file paths to generated figure files.
         """
-        dest_dir = self._resolve_dest_dir(
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_comparison,
             total_runs=total_runs,
@@ -333,7 +309,7 @@ class ScatterPlotter(Plotter):
                 chunk_idx * max_plots_per_fig : (chunk_idx + 1) * max_plots_per_fig
             ]
             n_plots = len(chunk)
-            n_cols, n_rows = self._calculate_grid_dims(n_plots)
+            n_cols, n_rows = calculate_grid_dims(n_plots)
 
             fig, axes = plt.subplots(
                 n_rows,
@@ -374,7 +350,7 @@ class ScatterPlotter(Plotter):
             )
 
             part_suffix = f"_part{chunk_idx + 1}" if total_chunks > 1 else ""
-            clean_file_stem = self._sanitize(file_stem)
+            clean_file_stem = sanitize(file_stem)
             out_path = dest_dir / f"ScatterPlot_train_vs_val_{clean_file_stem}{part_suffix}.png"
 
             plt.tight_layout()

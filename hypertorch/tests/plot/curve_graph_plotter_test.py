@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from hypertorch.train.plot import CurveGraphPlotter
+from hypertorch.train.plot.plot_utils import fetch_last_split_value
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
 
@@ -182,7 +183,7 @@ def test_fetch_last_split_value_returns_none_when_filtered_df_empty(tmp_path: Pa
         )
     }
     parsed = _make_parsed_metrics(frames, experiment_dir=tmp_path)
-    assert CurveGraphPlotter._fetch_last_split_value(parsed, "tp_t0", "test") is None
+    assert fetch_last_split_value(parsed, "tp_t0", "test") is None
 
 
 """Rendering & split resolution"""

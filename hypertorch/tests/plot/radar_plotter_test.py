@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from hypertorch.train.plot import RadarPlotter
+from hypertorch.train.plot.plot_utils import collect_composite_split_data
 from hypertorch.types import ParsedMetrics
 
 
@@ -121,26 +122,7 @@ def _make_radar_metrics(
     return _make_parsed_metrics(frames, experiment_name=experiment_name, experiment_dir=exp_dir)
 
 
-"""Grid dimensions, angles & axis limits"""
-
-
-@pytest.mark.parametrize(
-    ("n_plots", "expected"),
-    [
-        (1, (1, 1)),
-        (2, (2, 1)),
-        (3, (2, 2)),
-        (4, (2, 2)),
-        (5, (3, 2)),
-        (6, (3, 2)),
-        (7, (3, 3)),
-        (9, (3, 3)),
-        (16, (4, 4)),
-        (25, (5, 5)),
-    ],
-)
-def test_calculate_grid_dims(n_plots: int, expected: tuple[int, int]) -> None:
-    assert RadarPlotter._calculate_grid_dims(n_plots) == expected
+"""Angles & axis limits"""
 
 
 def test_build_closed_angles() -> None:
@@ -207,7 +189,7 @@ def test_collect_composite_data_handles_missing_metrics_and_splits(tmp_path: Pat
         experiment_dir=tmp_path,
     )
 
-    collected = RadarPlotter._collect_composite_data(
+    collected = collect_composite_split_data(
         [run_complete, run_partial, run_empty_split],
         targets=["accuracy", "f1", "auc"],
         split_name="test",

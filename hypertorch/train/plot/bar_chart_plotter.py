@@ -1,11 +1,22 @@
 from collections.abc import Sequence
-import math
 from pathlib import Path
 from typing import Any, Literal
 import warnings
 
 import numpy as np
 
+from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
+    collect_composite_split_data,
+    collect_ranked_split_scores,
+    format_label,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_target_metrics,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -47,8 +58,8 @@ class BarChartPlotter(Plotter):
             ImportError: If matplotlib is not installed.
         """
         plt = self._init_charting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
         if len(metrics_list) == 1:
             warnings.warn(
@@ -58,15 +69,15 @@ class BarChartPlotter(Plotter):
                 stacklevel=2,
             )
 
-        targets = self._resolve_target_metrics(metrics_list, metric_names)
+        targets = resolve_target_metrics(metrics_list, metric_names)
         if not targets:
             return []
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
-        _, suffix = self._resolve_run_naming(is_multi, first_run_name)
-        dest_dir = self._resolve_dest_dir(
+        _, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -97,7 +108,7 @@ class BarChartPlotter(Plotter):
                 saved_plots.append(coll_path)
 
             if len(targets) > 1:
-                comp_data = self._collect_composite_data(metrics_list, targets, split_name)
+                comp_data = collect_composite_split_data(metrics_list, targets, split_name)
                 if comp_data:
                     comp_path = self._render_composite_split_chart(
                         split_name=split_name,
@@ -110,85 +121,6 @@ class BarChartPlotter(Plotter):
                     saved_plots.append(comp_path)
 
         return saved_plots
-
-    @staticmethod
-    def _calculate_grid_dims(n_plots: int) -> tuple[int, int]:
-        """Calculate dynamic grid dimensions based on subplot count."""
-        match n_plots:
-            case 1:
-                return 1, 1
-            case 2:
-                return 2, 1
-            case 3:
-                return 3, 1
-            case 4:
-                return 2, 2
-            case _:
-                return 3, math.ceil(n_plots / 3)
-
-    @classmethod
-    def _collect_metric_scores(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        var_name: str,
-        split_name: str,
-    ) -> list[tuple[str, float]]:
-        """Extract and sort final scores descending for one metric in a split."""
-        scores: list[tuple[str, float]] = []
-
-        for run_idx, m in enumerate(metrics_list):
-            if var_name not in m:
-                continue
-
-            df = m.fetch(var_name)
-            splits = [str(s) for s in df["split"].unique()]
-            matched = next((s for s in splits if split_name in s.lower()), None)
-            if matched is None:
-                continue
-
-            split_df = df[df["split"] == matched]
-            if split_df.empty:
-                continue
-
-            final_val = float(split_df["value"].iloc[-1])
-            run_label = m.experiment_name or f"run_{run_idx}"
-            scores.append((run_label, final_val))
-
-        scores.sort(key=lambda item: item[1], reverse=True)
-        return scores
-
-    @classmethod
-    def _collect_composite_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        targets: list[str],
-        split_name: str,
-    ) -> list[tuple[str, dict[str, float]]]:
-        """Collect all target metric values for one split per model."""
-        comp_data: list[tuple[str, dict[str, float]]] = []
-
-        for run_idx, m in enumerate(metrics_list):
-            run_label = m.experiment_name or f"run_{run_idx}"
-            model_metrics: dict[str, float] = {}
-
-            for var_name in targets:
-                if var_name not in m:
-                    continue
-
-                df = m.fetch(var_name)
-                splits = [str(s) for s in df["split"].unique()]
-                matched = next((s for s in splits if split_name in s.lower()), None)
-                if matched is None:
-                    continue
-
-                split_df = df[df["split"] == matched]
-                if not split_df.empty:
-                    model_metrics[var_name] = float(split_df["value"].iloc[-1])
-
-            if model_metrics:
-                comp_data.append((run_label, model_metrics))
-
-        return comp_data
 
     def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
         """Calculate dynamic zoom or zero-anchored metric axis bounds."""
@@ -260,7 +192,7 @@ class BarChartPlotter(Plotter):
         """Render a collection figure with horizontal metric subplots for one split."""
         valid_metric_data: list[tuple[str, list[tuple[str, float]]]] = []
         for var_name in targets:
-            scores = self._collect_metric_scores(metrics_list, var_name, split_name)
+            scores = collect_ranked_split_scores(metrics_list, var_name, split_name)
             if scores:
                 valid_metric_data.append((var_name, scores))
 
@@ -268,7 +200,7 @@ class BarChartPlotter(Plotter):
             return None
 
         n_plots = len(valid_metric_data)
-        n_cols, n_rows = self._calculate_grid_dims(n_plots)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
         max_models = max(len(s) for _, s in valid_metric_data)
 
         fig_width = max(6.5, 4.8 * n_cols)
@@ -310,7 +242,7 @@ class BarChartPlotter(Plotter):
             ax.set_yticklabels(labels, fontsize=9.5)
             ax.invert_yaxis()
             ax.set_xlim(x_left, x_right)
-            ax.set_title(self._format_label(var_name), fontsize=11, pad=8)
+            ax.set_title(format_label(var_name), fontsize=11, pad=8)
             ax.set_xlabel("Score", fontsize=9.5)
 
         for empty_idx in range(n_plots, len(flat_axes)):
@@ -367,7 +299,7 @@ class BarChartPlotter(Plotter):
                 color=color,
                 edgecolor="black",
                 linewidth=0.5,
-                label=self._format_label(var_name),
+                label=format_label(var_name),
                 zorder=2,
             )
 
