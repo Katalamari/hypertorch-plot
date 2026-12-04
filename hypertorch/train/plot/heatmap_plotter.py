@@ -1,6 +1,5 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-import re
 from typing import Any
 import warnings
 
@@ -8,12 +7,10 @@ import numpy as np
 
 from hypertorch.train.plot.plot_utils import (
     calculate_grid_dims,
-    clean_experiment_name,
     fetch_last_split_value,
     format_label,
     normalize_metrics,
     resolve_dest_dir,
-    resolve_model_group,
     resolve_plots_dir,
     resolve_run_naming,
     resolve_split_with_fallback,
@@ -29,10 +26,6 @@ class HeatmapPlotter(Plotter):
 
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
-    GENERIC_DIR_PATTERN: re.Pattern[str] = re.compile(
-        r"^(?:logs?|experiments?|runs?|outputs?|results?|checkpoints?|plots?|version_\d+|\d{4}-\d{2}-\d{2}.*)$",
-        re.IGNORECASE,
-    )
     DEFAULT_LOWER_IS_BETTER: tuple[str, ...] = (
         "loss",
         "ece",
@@ -45,77 +38,41 @@ class HeatmapPlotter(Plotter):
 
     def __init__(
         self,
-        datasets: Sequence[str] | None = None,
         normalize_columns: bool = True,
         show_std: bool = True,
         lower_is_better: Sequence[str] = DEFAULT_LOWER_IS_BETTER,
-        group_fn: Callable[[ParsedMetrics], tuple[str, str]] | None = None,
     ) -> None:
         """
         Initialize HeatmapPlotter.
 
         Args:
-            datasets: Optional sequence of known dataset names to match against run names/paths.
             normalize_columns: Whether to normalize cell color intensity per dataset column.
             show_std: Whether to include `±std` beneath the mean when multiple seeds exist.
             lower_is_better: Metric name substrings for which lower values represent better scores.
-            group_fn: Optional callable returning `(model_name, dataset_name)` per ParsedMetrics.
         """
         super().__init__()
-        self.datasets: tuple[str, ...] = tuple(datasets) if datasets is not None else ()
         self.normalize_columns: bool = normalize_columns
         self.show_std: bool = show_std
         self.lower_is_better: tuple[str, ...] = tuple(s.lower() for s in lower_is_better)
-        self.group_fn = group_fn
 
-    def _resolve_model_and_dataset(
-        self,
-        parsed: ParsedMetrics,
-        fallback_idx: int,
-    ) -> tuple[str, str]:
-        """Resolve canonical `(model_name, dataset_name)` labels from a ParsedMetrics run."""
-        if self.group_fn is not None:
-            return self.group_fn(parsed)
+    @staticmethod
+    def _resolve_model_and_dataset(parsed: ParsedMetrics) -> tuple[str, str]:
+        """Extract required `(model_name, dataset)` metadata from a ParsedMetrics run."""
+        model_name = (parsed.model_name or "").strip()
+        dataset_name = (parsed.dataset or "").strip()
 
-        cleaned = resolve_model_group(parsed, fallback_idx)
-        path_parts = list(parsed.experiment_dir.parts) if parsed.experiment_dir is not None else []
+        if not model_name or model_name == "Not-Specified":
+            raise ValueError(
+                f"ParsedMetrics '{parsed.experiment_name}' is missing a valid `model_name` "
+                "required by HeatmapPlotter."
+            )
+        if not dataset_name:
+            raise ValueError(
+                f"ParsedMetrics '{parsed.experiment_name}' is missing `dataset` metadata "
+                "required by HeatmapPlotter."
+            )
 
-        # 1. Explicit dataset list provided by user
-        if self.datasets:
-            matched_ds = self._match_known_dataset(cleaned, path_parts)
-            if matched_ds is not None:
-                ds_pattern = re.compile(
-                    rf"(?:^|[_/-]){re.escape(matched_ds)}(?=$|[_/-])",
-                    re.IGNORECASE,
-                )
-                model_name = ds_pattern.sub("", cleaned).strip("_-/\\") or cleaned
-                return model_name, matched_ds
-
-        # 2. Infer dataset from non-generic parent directory (e.g. logs/cora/0_gcn_seed1/...)
-        if parsed.experiment_dir is not None:
-            for parent in (parsed.experiment_dir.parent, parsed.experiment_dir.parent.parent):
-                if (
-                    parent.name
-                    and clean_experiment_name(parent.name) != cleaned
-                    and not self.GENERIC_DIR_PATTERN.match(parent.name)
-                ):
-                    return cleaned, parent.name
-
-        # 3. Infer "{model}_{dataset}" from cleaned run name
-        if "_" in cleaned:
-            model_part, ds_part = cleaned.rsplit("_", 1)
-            if model_part and ds_part:
-                return model_part, ds_part
-
-        return cleaned, "default"
-
-    def _match_known_dataset(self, cleaned_name: str, path_parts: list[str]) -> str | None:
-        """Match any configured dataset name against cleaned run name or path segments."""
-        for ds in sorted(self.datasets, key=len, reverse=True):
-            ds_re = re.compile(rf"(?:^|[_/-]){re.escape(ds)}(?=$|[_/-])", re.IGNORECASE)
-            if ds_re.search(cleaned_name) or any(ds.lower() == p.lower() for p in path_parts):
-                return ds
-        return None
+        return model_name, dataset_name
 
     def plot(
         self,
@@ -138,6 +95,7 @@ class HeatmapPlotter(Plotter):
 
         Raises:
             ImportError: If matplotlib is not installed.
+            ValueError: If any ParsedMetrics lacks valid `model_name` or `dataset` metadata.
         """
         plt = self._init_charting()
         metrics_list = normalize_metrics(metrics)
@@ -209,8 +167,8 @@ class HeatmapPlotter(Plotter):
         model_order: list[str] = []
         dataset_order: list[str] = []
 
-        for idx, parsed in enumerate(metrics_list):
-            model_name, dataset_name = self._resolve_model_and_dataset(parsed, idx)
+        for parsed in metrics_list:
+            model_name, dataset_name = self._resolve_model_and_dataset(parsed)
             found_any = False
 
             for var_name in targets:
@@ -351,8 +309,7 @@ class HeatmapPlotter(Plotter):
         invert = self._is_lower_better(var_name)
         color_mat = self._build_color_matrix(mean_mat, invert=invert)
 
-        cmap = plt.get_cmap("cividis").copy()
-        cmap.set_bad(color="#E8E8E8")
+        cmap = plt.get_cmap("cividis").with_extremes(bad="#E8E8E8")
         im = ax.imshow(color_mat, cmap=cmap, vmin=0.0, vmax=1.0, aspect="auto")
 
         for r_i in range(n_models):

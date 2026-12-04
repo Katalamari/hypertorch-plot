@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 import heapq
+import numbers
 import os
 from pathlib import Path
 import re
@@ -328,76 +329,37 @@ class LogParser:
         if not found_any:
             raise FileNotFoundError(f"No CSV files found inside '{target_dir}'.")
 
-    def parse_from_path(
+
+    def parse_path(
         self,
-        csv_or_dir_path: str | Path,
-        experiment_name: str | None = None,
-        model_name: str | None = None,
-    ) -> ParsedMetrics:
-        """
-        Parse a single metric run from an explicit CSV file or run folder.
-
-        If a directory is given, uses the newest linked CSV file found.
-
-        Args:
-            csv_or_dir_path: Path to a CSV file or directory containing one.
-            experiment_name: Optional explicit experiment name override.
-            model_name: Optional explicit model name override.
-
-        Returns:
-            parsed: Tidy ParsedMetrics container representing the run.
-
-        Raises:
-            FileNotFoundError: If the target path or CSV does not exist.
-            ValueError: If the path does not point to a valid single-run CSV file.
-        """
-        path = self._normalize_path(csv_or_dir_path)
-
-        if path.is_dir():
-            csv_list = self.get_csvs_for_directory(path)
-            target_csv = csv_list[0]
-        else:
-            target_csv = self._resolve_and_validate_path(path)
-
-        parsed_runs = self._parse_file(
-            target_csv,
-            experiment_name=experiment_name,
-            model_name=model_name,
-        )
-        if len(parsed_runs) != 1:
-            raise ValueError(
-                f"CSV file '{target_csv}' contains {len(parsed_runs)} runs (composite log). "
-                "Use parse() or parse_all() instead."
-            )
-        return parsed_runs[0]
-
-    def parse(
-        self,
-        *directories: str | Path,
+        *paths: str | Path,
         experiment_name: str | None = None,
         model_name: str | None = None,
     ) -> list[ParsedMetrics]:
         """
-        Parse all CSV metrics linked to the specified directories or CSV file paths.
+        Parse all CSV metrics from the specified directories or CSV file paths.
 
         Args:
-            *directories: One or more directory paths, directory names, or CSV file paths.
+            *paths: One or more directory paths, directory names, or CSV file paths.
             experiment_name: Optional explicit experiment name override.
             model_name: Optional explicit model name override.
 
         Returns:
-            parsed_metrics: List of ParsedMetrics instances for all linked CSVs.
+            parsed_metrics: List of ParsedMetrics instances for all matched CSVs.
 
         Raises:
-            ValueError: If no paths are provided.
+            ValueError: If no paths are provided or a file path is not a CSV.
+            FileNotFoundError: If a target file or directory does not exist.
         """
-        if not directories:
-            raise ValueError("No directory paths provided to parse().")
+        if not paths:
+            raise ValueError("No paths provided to parse_path().")
 
         parsed_metrics: list[ParsedMetrics] = []
-        for d in directories:
-            normalized = self._normalize_path(d)
-            if normalized.is_file():
+        for path in paths:
+            normalized = self._normalize_path(path)
+            if normalized.is_file() or (
+                not normalized.exists() and normalized.suffix.lower() == ".csv"
+            ):
                 target_csv = self._resolve_and_validate_path(normalized)
                 parsed_metrics.extend(
                     self._parse_file(
@@ -407,7 +369,7 @@ class LogParser:
                     )
                 )
             else:
-                csv_list = self.get_csvs_for_directory(d)
+                csv_list = self.get_csvs_for_directory(path)
                 for csv_file in csv_list:
                     parsed_metrics.extend(
                         self._parse_file(
@@ -441,7 +403,7 @@ class LogParser:
             raise ValueError(
                 "No directories queued in LogParser. "
                 "Call discover_latest() or discover_directory() first, "
-                "or pass paths directly to parse()."
+                "or pass paths directly to parse_path()."
             )
 
         parsed_metrics: list[ParsedMetrics] = []
@@ -502,16 +464,16 @@ class LogParser:
         return exp_dir, final_exp_name, final_model_name
 
     @staticmethod
-    def _normalize_run_id(raw_run: Any) -> int | str | None:
-        """Normalize a raw model_run cell value into an int, str, or None."""
+    def _normalize_run_id(raw_run: Any) -> str | None:
+        """Normalize a raw model_run cell value into a stripped str or None."""
         if pd.isna(raw_run):
             return None
         if (
-            isinstance(raw_run, (int, float))
+            isinstance(raw_run, numbers.Real)
             and not isinstance(raw_run, bool)
             and float(raw_run).is_integer()
         ):
-            return int(raw_run)
+            return str(int(float(raw_run)))
         text = str(raw_run).strip()
         return text if text else None
 
