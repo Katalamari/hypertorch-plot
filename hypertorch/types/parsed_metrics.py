@@ -15,6 +15,9 @@ class ParsedMetrics:
     csv_path: Path | None = None
     experiment_dir: Path | None = None
     experiment_name: str = "0"
+    dataset: str | None = None
+    model_name: str | None = None
+    model_run: int | str | None = None
     _metrics: dict[str, pd.DataFrame] = field(default_factory=dict, init=False)
 
     def add(self, name: str, df: pd.DataFrame) -> None:
@@ -33,6 +36,9 @@ class ParsedMetrics:
             csv_path=self.csv_path,
             experiment_dir=self.experiment_dir,
             experiment_name=self.experiment_name,
+            dataset=self.dataset,
+            model_name=self.model_name,
+            model_run=self.model_run,
         )
 
         for name, df in self._metrics.items():
