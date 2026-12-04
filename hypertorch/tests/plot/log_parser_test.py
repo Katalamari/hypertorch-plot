@@ -370,7 +370,7 @@ def test_logparser_get_csvs_for_directory_errors(tmp_path: Path) -> None:
         parser.get_csvs_for_directory(empty_dir)
 
 
-""" Parsing Functionality Tests """
+""" Parsing & Location Metadata Inference Tests """
 
 
 def test_logparser_parse_all_and_parse_queue(tmp_path: Path) -> None:
@@ -389,7 +389,10 @@ def test_logparser_parse_all_and_parse_queue(tmp_path: Path) -> None:
 
     assert isinstance(metrics, ParsedMetrics)
     assert metrics.x_col == "epoch"
-    assert metrics.experiment_name == "10"
+    assert metrics.experiment_name == "experiment_10"
+    assert metrics.model_name == "Not-Specified"
+    assert metrics.dataset is None
+    assert metrics.model_run is None
     assert "loss" in metrics
 
 
@@ -402,44 +405,32 @@ def test_logparser_parse_all_empty_queue_raises_error(tmp_path: Path) -> None:
         parser.parse_all()
 
 
-def test_logparser_parse_variadic_directories(tmp_path: Path) -> None:
+def test_logparser_parse_variadic_directories_and_files(tmp_path: Path) -> None:
     logs_dir = tmp_path / "hypertorch_logs"
     exp_a = logs_dir / "experiment_1"
     exp_b = logs_dir / "experiment_2"
     exp_a.mkdir(parents=True)
     exp_b.mkdir(parents=True)
 
-    (exp_a / "metrics.csv").write_text("epoch,loss\n0,0.5\n")
-    (exp_b / "metrics.csv").write_text("epoch,loss\n0,0.2\n")
+    csv_a = exp_a / "metrics.csv"
+    csv_b = exp_b / "metrics.csv"
+    csv_a.write_text("epoch,loss\n0,0.5\n")
+    csv_b.write_text("epoch,loss\n0,0.2\n")
 
     parser = LogParser(logs_dir)
 
-    with pytest.raises(ValueError, match="No directory paths provided to parse"):
-        parser.parse()
+    with pytest.raises(ValueError, match="No paths provided to parse_path"):
+        parser.parse_path()
 
-    parsed_list = parser.parse("experiment_1", "experiment_2")
+    parsed_list = parser.parse_path("experiment_1", csv_b)
     assert len(parsed_list) == 2
-    assert parsed_list[0].experiment_name == "1"
-    assert parsed_list[1].experiment_name == "2"
+    assert parsed_list[0].experiment_name == "experiment_1"
+    assert parsed_list[0].model_name == "Not-Specified"
+    assert parsed_list[1].experiment_name == "experiment_2"
+    assert parsed_list[1].model_name == "Not-Specified"
 
 
-def test_logparser_parse_from_path_file_and_directory(tmp_path: Path) -> None:
-    logs_dir = tmp_path / "hypertorch_logs"
-    exp_dir = logs_dir / "experiment_8"
-    exp_dir.mkdir(parents=True)
-    csv_file = exp_dir / "metrics.csv"
-    csv_file.write_text("step,train/loss\n100,0.5\n")
-
-    parser = LogParser(logs_dir)
-
-    parsed_file = parser.parse_from_path(csv_file)
-    assert parsed_file.x_col == "step"
-
-    parsed_dir = parser.parse_from_path(exp_dir)
-    assert parsed_dir.x_col == "step"
-
-
-def test_logparser_parse_from_path_relative_paths(
+def test_logparser_parse_path_step_column_and_relative_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -447,40 +438,52 @@ def test_logparser_parse_from_path_relative_paths(
     exp_dir = logs_dir / "experiment_9"
     exp_dir.mkdir(parents=True)
     csv_file = exp_dir / "metrics.csv"
-    csv_file.write_text("epoch,train/loss\n0,0.4\n")
+    csv_file.write_text("step,train/loss\n100,0.4\n")
 
     parser = LogParser(logs_dir)
 
-    parsed_dir = parser.parse_from_path("experiment_9")
-    assert parsed_dir.experiment_name == "9"
+    [parsed_dir] = parser.parse_path("experiment_9")
+    assert parsed_dir.x_col == "step"
+    assert parsed_dir.experiment_name == "experiment_9"
+    assert parsed_dir.model_name == "Not-Specified"
 
-    parsed_file = parser.parse_from_path("experiment_9/metrics.csv")
-    assert parsed_file.experiment_name == "9"
+    [parsed_file] = parser.parse_path("experiment_9/metrics.csv")
+    assert parsed_file.x_col == "step"
+    assert parsed_file.experiment_name == "experiment_9"
+    assert parsed_file.model_name == "Not-Specified"
 
 
-def test_logparser_parse_flat_experiment_csv(tmp_path: Path) -> None:
+def test_logparser_infers_experiment_and_model_from_nested_folders(tmp_path: Path) -> None:
     logs_dir = tmp_path / "hypertorch_logs"
-    exp_dir = logs_dir / "experiment_12"
-    exp_dir.mkdir(parents=True)
-    csv_file = exp_dir / "metrics.csv"
+    model_dir = logs_dir / "experiment_1" / "gcn-h32"
+    model_dir.mkdir(parents=True)
+    csv_file = model_dir / "metrics.csv"
     csv_file.write_text("epoch,loss\n0,0.1\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
+    [parsed] = parser.parse_path(csv_file)
 
-    assert parsed.experiment_name == "12"
+    assert parsed.experiment_dir == (logs_dir / "experiment_1").resolve()
+    assert parsed.experiment_name == "experiment_1"
+    assert parsed.model_name == "gcn-h32"
 
 
-def test_logparser_parse_single_version_subfolder(tmp_path: Path) -> None:
+def test_logparser_explicit_experiment_and_model_name_overrides(tmp_path: Path) -> None:
     logs_dir = tmp_path / "hypertorch_logs"
-    version_dir = logs_dir / "experiment_6" / "version_0"
-    version_dir.mkdir(parents=True)
-    csv_file = version_dir / "metrics.csv"
+    model_dir = logs_dir / "experiment_1" / "gcn-h32"
+    model_dir.mkdir(parents=True)
+    csv_file = model_dir / "metrics.csv"
     csv_file.write_text("epoch,loss\n0,0.1\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
-    assert parsed.experiment_name == "6_0"
+    [parsed] = parser.parse_path(
+        csv_file,
+        experiment_name="custom_exp",
+        model_name="custom_model",
+    )
+
+    assert parsed.experiment_name == "custom_exp"
+    assert parsed.model_name == "custom_model"
 
 
 def test_logparser_parse_external_path_with_experiment_ancestor(tmp_path: Path) -> None:
@@ -493,9 +496,10 @@ def test_logparser_parse_external_path_with_experiment_ancestor(tmp_path: Path) 
     csv_file.write_text("epoch,train/loss\n0,0.5\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
+    [parsed] = parser.parse_path(csv_file)
 
-    assert parsed.experiment_name == "42_model_x_1"
+    assert parsed.experiment_name == "experiment_42"
+    assert parsed.model_name == "version_1"
     assert parsed.experiment_dir == tmp_path / "external_logs" / "experiment_42"
 
 
@@ -509,27 +513,107 @@ def test_logparser_parse_external_path_without_experiment_ancestor(tmp_path: Pat
     csv_file.write_text("epoch,train/loss\n0,0.5\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
+    [parsed] = parser.parse_path(csv_file)
 
     assert parsed.experiment_name == "custom_run_folder"
+    assert parsed.model_name == "Not-Specified"
     assert parsed.experiment_dir == external_dir
 
 
-def test_logparser_run_identifier_sanitization_and_complex_naming(tmp_path: Path) -> None:
+def test_logparser_parse_non_experiment_subfolder_under_base_dir(tmp_path: Path) -> None:
     logs_dir = tmp_path / "hypertorch_logs"
-    run_dir = logs_dir / "checkpoint-predict" / "mlp" / "version_checkpoint-predict"
+    run_dir = logs_dir / "checkpoint-predict" / "mlp" / "version_0"
     run_dir.mkdir(parents=True)
 
     csv_file = run_dir / "eval_metrics.csv"
     csv_file.write_text("epoch,train/acc\n0,0.95\n")
 
     parser = LogParser(logs_dir)
-    metrics = parser.parse_from_path(csv_file)
+    [metrics] = parser.parse_path(csv_file)
 
-    assert ":" not in metrics.experiment_name
-    assert "/" not in metrics.experiment_name
-    expected_name = "checkpoint-predict_mlp_checkpoint-predict_eval_metrics"
-    assert metrics.experiment_name == expected_name
+    assert metrics.experiment_dir == (logs_dir / "checkpoint-predict").resolve()
+    assert metrics.experiment_name == "checkpoint-predict"
+    assert metrics.model_name == "version_0"
+
+
+""" Composite CSV Parsing & Metadata Normalization Tests """
+
+
+def test_logparser_parse_composite_merged_results_csv(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "hypertorch_logs"
+    logs_dir.mkdir()
+    (logs_dir / "experiment_0").mkdir()
+
+    composite_csv = logs_dir / "merged_results.csv"
+    composite_csv.write_text(
+        "dataset,model_name,model_run,epoch,step,train/loss,val/loss,test/accuracy\n"
+        "experiment_0,gcn,0,0,22,,0.68,\n"
+        "experiment_0,gcn,0,0,22,0.52,,\n"
+        "experiment_0,gcn,0,1,45,,,0.79\n"
+        "experiment_4,hypergcn_with_med_fast,1,9,199,,0.32,\n"
+        "experiment_4,hypergcn_with_med_fast,1,10,200,,,0.84\n"
+    )
+
+    parser = LogParser(logs_dir)
+    runs = parser.parse_path(composite_csv)
+    assert len(runs) == 2
+
+    gcn_run, hgcn_run = runs
+    assert gcn_run.dataset == "experiment_0"
+    assert gcn_run.model_name == "gcn"
+    assert gcn_run.model_run == "0"
+    assert gcn_run.experiment_name == "experiment_0"
+    assert gcn_run.experiment_dir == (logs_dir / "experiment_0").resolve()
+    assert set(gcn_run.names()) == {"accuracy", "loss"}
+
+    assert hgcn_run.dataset == "experiment_4"
+    assert hgcn_run.model_name == "hypergcn_with_med_fast"
+    assert hgcn_run.model_run == "1"
+    assert hgcn_run.experiment_name == "experiment_4"
+    assert hgcn_run.experiment_dir == logs_dir.resolve()
+    assert set(hgcn_run.names()) == {"accuracy", "loss"}
+
+    averaged = gcn_run.average()
+    assert averaged.dataset == "experiment_0"
+    assert averaged.model_name == "gcn"
+    assert averaged.model_run == "0"
+
+
+def test_logparser_composite_csv_with_missing_metadata_and_sanitization(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "hypertorch_logs"
+    exp_dir = logs_dir / "experiment_3"
+    exp_dir.mkdir(parents=True)
+
+    composite_csv = exp_dir / "partial_composite.csv"
+    composite_csv.write_text(
+        "dataset,model_name,model_run,epoch,loss\n"
+        "exp:bad/name,,seed_a,0,0.4\n"
+        ",,1.5,1,0.3\n"
+        ",mlp,,2,0.2\n"
+        "   ,   ,   ,3,0.1\n"
+    )
+
+    parser = LogParser(logs_dir)
+    runs = parser.parse_path(composite_csv)
+    assert len(runs) == 4
+
+    assert runs[0].experiment_name == "exp_bad_name"
+    assert runs[0].model_name == "Not-Specified"
+    assert runs[0].model_run == "seed_a"
+
+    assert runs[1].dataset is None
+    assert runs[1].experiment_name == "experiment_3"
+    assert runs[1].model_name == "Not-Specified"
+    assert runs[1].model_run == "1.5"
+
+    assert runs[2].experiment_name == "experiment_3"
+    assert runs[2].model_name == "mlp"
+    assert runs[2].model_run is None
+
+    assert runs[3].dataset is None
+    assert runs[3].experiment_name == "experiment_3"
+    assert runs[3].model_name == "Not-Specified"
+    assert runs[3].model_run is None
 
 
 def test_logparser_csv_validation_errors(tmp_path: Path) -> None:
@@ -541,20 +625,20 @@ def test_logparser_csv_validation_errors(tmp_path: Path) -> None:
     txt_file = exp_dir / "metrics.txt"
     txt_file.write_text("dummy")
     with pytest.raises(ValueError, match="is not a CSV file"):
-        parser.parse_from_path(txt_file)
+        parser.parse_path(txt_file)
 
     with pytest.raises(FileNotFoundError, match="does not exist"):
-        parser.parse_from_path(exp_dir / "ghost.csv")
+        parser.parse_path(exp_dir / "ghost.csv")
 
     empty_csv = exp_dir / "empty.csv"
     empty_csv.write_text("")
     with pytest.raises(ValueError, match="is completely empty"):
-        parser.parse_from_path(empty_csv)
+        parser.parse_path(empty_csv)
 
     header_only_csv = exp_dir / "header_only.csv"
     header_only_csv.write_text("epoch,loss\n")
     with pytest.warns(UserWarning, match="contains headers but no data rows"):
-        parsed = parser.parse_from_path(header_only_csv)
+        [parsed] = parser.parse_path(header_only_csv)
 
     assert isinstance(parsed, ParsedMetrics)
     assert len(parsed) == 0
@@ -569,7 +653,7 @@ def test_logparser_tracking_column_fallback_and_nan_skipping(tmp_path: Path) -> 
     csv_file.write_text("idx,train/loss,all_nan\n0,0.5,\n1,0.3,\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
+    [parsed] = parser.parse_path(csv_file)
 
     assert parsed.x_col == "idx"
     assert "loss" in parsed
@@ -586,7 +670,7 @@ def test_logparser_skips_metric_columns_matching_tracking_cols(tmp_path: Path) -
     csv_file.write_text("epoch,loss,val/epoch\n0,0.5,0\n1,0.3,1\n")
 
     parser = LogParser(logs_dir)
-    parsed = parser.parse_from_path(csv_file)
+    [parsed] = parser.parse_path(csv_file)
 
     assert "loss" in parsed
     assert "epoch" not in parsed

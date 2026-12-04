@@ -268,7 +268,7 @@ class RadarPlotter(Plotter):
             ax.fill(angles, vals, color=color, alpha=0.10)
 
         ax.set_title(
-            f"{title_prefix} — Overlapped Radar Chart ({self.SPLIT_NAME.capitalize()})",
+            f"{title_prefix} — Overlapped Radar Chart — ({self.SPLIT_NAME.capitalize()})",
             fontsize=12,
             fontweight="bold",
             pad=20,
