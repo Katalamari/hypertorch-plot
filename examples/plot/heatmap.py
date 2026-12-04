@@ -14,7 +14,6 @@ def create_sample_composite_csv(csv_path: Path) -> None:
     models = ["gcn", "hgnnp", "hypergcn_fast", "hnhn", "mlp"]
     seeds = [0, 1, 2]
 
-
     model_bias = {
         "gcn": 0.00,
         "hgnnp": 0.04,
@@ -76,7 +75,7 @@ def main() -> None:
     create_sample_composite_csv(csv_path)
 
     parser = LogParser(out_root)
-    parsed_runs = parser.parse(csv_path)
+    parsed_runs = parser.parse_path(csv_path)
     print(f"Parsed {len(parsed_runs)} runs from {csv_path}")
 
     col_plotter = HeatmapPlotter(normalize_columns=True, show_std=True)

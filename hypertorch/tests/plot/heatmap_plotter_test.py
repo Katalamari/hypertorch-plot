@@ -1,5 +1,4 @@
 from pathlib import Path
-from unittest.mock import patch
 import warnings
 
 import numpy as np
@@ -206,7 +205,6 @@ def test_collect_split_data_aggregates_seeds_and_filters_empty_runs_and_metrics(
 def test_plot_multi_model_cross_dataset_grid_with_missing_cell_and_hidden_axis(
     tmp_path: Path,
 ) -> None:
-    # 3 metrics -> 2x2 grid (1 unused subplot hidden), 2 datasets, 2 models, multi-seed + missing cell
     runs = [
         _make_run(
             tmp_path,
@@ -342,4 +340,3 @@ def test_plot_metric_heatmap_annotations_and_text_contrast() -> None:
     assert "white" in texts.values()
     assert "#111111" in texts.values()
     plt.close(fig)
-
