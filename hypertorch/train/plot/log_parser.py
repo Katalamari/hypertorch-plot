@@ -329,7 +329,6 @@ class LogParser:
         if not found_any:
             raise FileNotFoundError(f"No CSV files found inside '{target_dir}'.")
 
-
     def parse_path(
         self,
         *paths: str | Path,
@@ -454,9 +453,7 @@ class LogParser:
 
         inferred_exp_name = exp_dir.name
         inferred_model_name = (
-            "Not-Specified"
-            if resolved_path.parent == exp_dir
-            else resolved_path.parent.name
+            "Not-Specified" if resolved_path.parent == exp_dir else resolved_path.parent.name
         )
 
         final_exp_name = experiment_name if experiment_name is not None else inferred_exp_name
@@ -475,7 +472,7 @@ class LogParser:
         ):
             return str(int(float(raw_run)))
         text = str(raw_run).strip()
-        return text if text else None
+        return text or None
 
     @staticmethod
     def _normalize_str_meta(raw_val: Any) -> str | None:
@@ -483,7 +480,7 @@ class LogParser:
         if pd.isna(raw_val):
             return None
         text = str(raw_val).strip()
-        return text if text else None
+        return text or None
 
     @staticmethod
     def _build_parsed_metrics(
