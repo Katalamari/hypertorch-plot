@@ -6,6 +6,17 @@ from typing import Any
 
 import numpy as np
 
+from hypertorch.train.plot.plot_utils import (
+    detect_indexed_metric_count,
+    fetch_last_split_value,
+    fetch_split_vector,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_split_with_fallback,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -101,18 +112,18 @@ class CurveGraphPlotter(Plotter):
         Fallback on latest val otherwise.
         """
         plt = self._init_plotting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
         threshold_counts, calibration_bins = self._validate_curve_requirements(
             metrics_list, metric_names
         )
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = self._resolve_run_naming(is_multi, first_run_name)
-        dest_dir = self._resolve_dest_dir(
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -159,12 +170,11 @@ class CurveGraphPlotter(Plotter):
         threshold_counts: list[int],
     ) -> tuple[str, list[tuple[str, dict[str, np.ndarray]]]]:
         """Collect threshold metrics from the primary (test) split, falling back to val."""
-        test_data = cls._collect_threshold_data(metrics_list, threshold_counts, cls.PRIMARY_SPLIT)
-        if test_data:
-            return cls.PRIMARY_SPLIT, test_data
-
-        val_data = cls._collect_threshold_data(metrics_list, threshold_counts, cls.FALLBACK_SPLIT)
-        return cls.FALLBACK_SPLIT, val_data
+        return resolve_split_with_fallback(
+            lambda split: cls._collect_threshold_data(metrics_list, threshold_counts, split),
+            cls.PRIMARY_SPLIT,
+            cls.FALLBACK_SPLIT,
+        )
 
     @classmethod
     def _resolve_calibration_data(
@@ -173,73 +183,34 @@ class CurveGraphPlotter(Plotter):
         calibration_bins: list[int],
     ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]]]:
         """Collect calibration metrics from the primary (test) split, falling back to val."""
-        test_data = cls._collect_calibration_data(metrics_list, calibration_bins, cls.PRIMARY_SPLIT)
-        if test_data:
-            return cls.PRIMARY_SPLIT, test_data
-
-        val_data = cls._collect_calibration_data(metrics_list, calibration_bins, cls.FALLBACK_SPLIT)
-        return cls.FALLBACK_SPLIT, val_data
+        return resolve_split_with_fallback(
+            lambda split: cls._collect_calibration_data(metrics_list, calibration_bins, split),
+            cls.PRIMARY_SPLIT,
+            cls.FALLBACK_SPLIT,
+        )
 
     @classmethod
     def _detect_threshold_count(cls, parsed: ParsedMetrics) -> int:
         """Detect and validate the number of threshold steps logged in ParsedMetrics."""
-        names = set(parsed.names())
-        indices = [
-            int(match.group(2))
-            for name in names
-            if (match := cls.THRESHOLD_PATTERN.match(name)) is not None
-        ]
-        if indices:
-            n_thresh = max(indices) + 1
-            expected = {f"{k}_t{i}" for i in range(n_thresh) for k in ("tp", "fp", "tn", "fn")}
-            if n_thresh >= 2 and expected.issubset(names):
-                return n_thresh
-
-        run_id = parsed.experiment_name or "unknown"
-        raise ValueError(
-            f"ParsedMetrics '{run_id}' does not contain complete thresholded confusion "
-            "metrics (tp_t{k}, fp_t{k}, tn_t{k}, fn_t{k} for at least 2 thresholds)."
+        return detect_indexed_metric_count(
+            parsed,
+            cls.THRESHOLD_PATTERN,
+            ("tp_t", "fp_t", "tn_t", "fn_t"),
+            "thresholded confusion metrics (tp_t{k}, fp_t{k}, tn_t{k}, "
+            "fn_t{k} for at least 2 thresholds)",
+            index_group=2,
         )
 
     @classmethod
     def _detect_calibration_bins(cls, parsed: ParsedMetrics) -> int:
         """Detect and validate the number of calibration bins logged in ParsedMetrics."""
-        names = set(parsed.names())
-        indices = [
-            int(match.group(2))
-            for name in names
-            if (match := cls.CALIBRATION_PATTERN.match(name)) is not None
-        ]
-        if indices:
-            n_bins = max(indices) + 1
-            expected = {f"cal_{k}_{b}" for b in range(n_bins) for k in ("conf", "acc")}
-            if n_bins >= 2 and expected.issubset(names):
-                return n_bins
-
-        run_id = parsed.experiment_name or "unknown"
-        raise ValueError(
-            f"ParsedMetrics '{run_id}' does not contain complete calibration metrics "
-            "(cal_conf_{b}, cal_acc_{b} for at least 2 bins)."
+        return detect_indexed_metric_count(
+            parsed,
+            cls.CALIBRATION_PATTERN,
+            ("cal_conf_", "cal_acc_"),
+            "calibration metrics (cal_conf_{b}, cal_acc_{b} for at least 2 bins)",
+            index_group=2,
         )
-
-    @staticmethod
-    def _fetch_last_split_value(
-        parsed: ParsedMetrics,
-        key: str,
-        split_name: str,
-    ) -> float | None:
-        """Fetch the final logged value of a metric for a given split."""
-        df = parsed.fetch(key)
-        splits = [str(s) for s in df["split"].unique()]
-        matched = next((s for s in splits if split_name in s.lower()), None)
-        if matched is None:
-            return None
-
-        split_df = df[df["split"] == matched]
-        if split_df.empty:
-            return None
-
-        return float(split_df["value"].iloc[-1])
 
     @classmethod
     def _collect_threshold_data(
@@ -251,19 +222,14 @@ class CurveGraphPlotter(Plotter):
         """Extract thresholded TP/FP/TN/FN arrays for each run containing the split."""
         collected: list[tuple[str, dict[str, np.ndarray]]] = []
         for idx, (m, n_thresh) in enumerate(zip(metrics_list, threshold_counts, strict=True)):
-            arrays: dict[str, np.ndarray] = {
-                k: np.zeros(n_thresh, dtype=float) for k in ("tp", "fp", "tn", "fn")
-            }
+            arrays: dict[str, np.ndarray] = {}
             complete = True
-            for i in range(n_thresh):
-                for k in ("tp", "fp", "tn", "fn"):
-                    val = cls._fetch_last_split_value(m, f"{k}_t{i}", split_name)
-                    if val is None:
-                        complete = False
-                        break
-                    arrays[k][i] = val
-                if not complete:
+            for k in ("tp", "fp", "tn", "fn"):
+                vec = fetch_split_vector(m, [f"{k}_t{i}" for i in range(n_thresh)], split_name)
+                if vec is None:
+                    complete = False
                     break
+                arrays[k] = vec
 
             if complete:
                 label = m.experiment_name or f"run_{idx}"
@@ -281,34 +247,15 @@ class CurveGraphPlotter(Plotter):
         """Extract calibration (confidence, accuracy, optional bin counts & ECE) per run."""
         collected: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]] = []
         for idx, (m, n_bins) in enumerate(zip(metrics_list, calibration_bins, strict=True)):
-            confs = np.zeros(n_bins, dtype=float)
-            accs = np.zeros(n_bins, dtype=float)
-            counts = np.zeros(n_bins, dtype=float)
-            has_counts = True
-            complete = True
+            confs = fetch_split_vector(m, [f"cal_conf_{b}" for b in range(n_bins)], split_name)
+            accs = fetch_split_vector(m, [f"cal_acc_{b}" for b in range(n_bins)], split_name)
+            if confs is None or accs is None:
+                continue
 
-            for b in range(n_bins):
-                conf_val = cls._fetch_last_split_value(m, f"cal_conf_{b}", split_name)
-                acc_val = cls._fetch_last_split_value(m, f"cal_acc_{b}", split_name)
-                if conf_val is None or acc_val is None:
-                    complete = False
-                    break
-                confs[b] = conf_val
-                accs[b] = acc_val
-
-                if f"cal_count_{b}" in m:
-                    cnt_val = cls._fetch_last_split_value(m, f"cal_count_{b}", split_name)
-                    if cnt_val is None:
-                        has_counts = False
-                    else:
-                        counts[b] = cnt_val
-                else:
-                    has_counts = False
-
-            if complete:
-                ece = cls._fetch_last_split_value(m, "ece", split_name) if "ece" in m else None
-                label = m.experiment_name or f"run_{idx}"
-                collected.append((label, confs, accs, counts if has_counts else None, ece))
+            counts = fetch_split_vector(m, [f"cal_count_{b}" for b in range(n_bins)], split_name)
+            ece = fetch_last_split_value(m, "ece", split_name)
+            label = m.experiment_name or f"run_{idx}"
+            collected.append((label, confs, accs, counts, ece))
 
         return collected
 

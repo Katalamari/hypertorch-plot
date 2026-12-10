@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from hypertorch.train.plot import ConfusionMatrixPlotter
+from hypertorch.train.plot.plot_utils import fetch_last_split_value
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
 
@@ -119,22 +120,7 @@ def test_detect_matrix_mode_raises_on_unrelated_metrics(tmp_path: Path) -> None:
         ConfusionMatrixPlotter._detect_matrix_mode(parsed)
 
 
-"""Grid dimensions & matrix extraction"""
-
-
-@pytest.mark.parametrize(
-    ("n_plots", "expected"),
-    [
-        (1, (1, 1)),
-        (2, (2, 1)),
-        (3, (3, 1)),
-        (4, (2, 2)),
-        (5, (3, 2)),
-        (7, (3, 3)),
-    ],
-)
-def test_calculate_grid_dims(n_plots: int, expected: tuple[int, int]) -> None:
-    assert ConfusionMatrixPlotter._calculate_grid_dims(n_plots) == expected
+"""Matrix extraction"""
 
 
 def test_extract_split_matrix_binary_uses_last_value(tmp_path: Path) -> None:
@@ -288,4 +274,4 @@ def test_fetch_last_split_value_returns_none_when_filtered_df_empty(tmp_path: Pa
         )
     }
     parsed = _make_parsed_metrics(frames, experiment_dir=tmp_path)
-    assert ConfusionMatrixPlotter._fetch_last_split_value(parsed, "tp", "val") is None
+    assert fetch_last_split_value(parsed, "tp", "val") is None

@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from hypertorch.train.plot import LinePlotter, Plotter
+from hypertorch.train.plot import LinePlotter
 from hypertorch.types import ParsedMetrics
 
 
@@ -347,9 +347,8 @@ def test_lineplotter_plot_skips_when_no_runs_contain_target(
     )
 
     monkeypatch.setattr(
-        Plotter,
-        "_resolve_target_metrics",
-        staticmethod(lambda metrics_list, metric_names: ["ghost_metric"]),
+        "hypertorch.train.plot.line_plotter.resolve_target_metrics",
+        lambda metrics_list, metric_names: ["ghost_metric"],
     )
 
     plotter = LinePlotter()

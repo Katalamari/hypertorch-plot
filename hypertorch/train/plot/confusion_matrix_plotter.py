@@ -1,11 +1,20 @@
 from collections.abc import Sequence
-import math
 from pathlib import Path
 import re
 from typing import Any, Literal
 
 import numpy as np
 
+from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
+    fetch_split_vector,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_split_with_fallback,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -14,6 +23,7 @@ class ConfusionMatrixPlotter(Plotter):
     """Renders 2x2 binary or CxC multiclass confusion matrix heatmaps from logged counts."""
 
     BINARY_METRICS: tuple[str, ...] = ("tp", "fp", "tn", "fn")
+    BINARY_MATRIX_ORDER: tuple[str, ...] = ("tn", "fp", "fn", "tp")
     CELL_PATTERN: re.Pattern[str] = re.compile(r"^cm_(\d+)_(\d+)$")
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
@@ -27,11 +37,23 @@ class ConfusionMatrixPlotter(Plotter):
     ) -> list[Path]:
         """
         Render and save confusion matrices for the test split, falling back to val.
-        ...
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to validate against.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
+
+        Returns:
+            saved_plots: List containing the path to the saved confusion matrix PNG, or empty list.
+
+        Raises:
+            ValueError: If confusion matrix metrics are incomplete or missing from metric_names.
+            ImportError: If matplotlib is not installed.
         """
         plt = self._init_charting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
         modes: list[tuple[Literal["binary", "multiclass"], int]] = []
         for m in metrics_list:
@@ -47,11 +69,11 @@ class ConfusionMatrixPlotter(Plotter):
                         f"keys to render a confusion matrix."
                     )
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
-        _, suffix = self._resolve_run_naming(is_multi, first_run_name)
-        dest_dir = self._resolve_dest_dir(
+        _, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -78,12 +100,11 @@ class ConfusionMatrixPlotter(Plotter):
         modes: list[tuple[Literal["binary", "multiclass"], int]],
     ) -> tuple[str, list[tuple[str, np.ndarray]]]:
         """Collect confusion matrices from the primary split, falling back to val."""
-        test_matrices = cls._collect_split_matrices(metrics_list, modes, cls.PRIMARY_SPLIT)
-        if test_matrices:
-            return cls.PRIMARY_SPLIT, test_matrices
-
-        val_matrices = cls._collect_split_matrices(metrics_list, modes, cls.FALLBACK_SPLIT)
-        return cls.FALLBACK_SPLIT, val_matrices
+        return resolve_split_with_fallback(
+            lambda split: cls._collect_split_matrices(metrics_list, modes, split),
+            cls.PRIMARY_SPLIT,
+            cls.FALLBACK_SPLIT,
+        )
 
     @classmethod
     def _collect_split_matrices(
@@ -139,40 +160,6 @@ class ConfusionMatrixPlotter(Plotter):
             "(tp, fp, tn, fn) or multiclass (cm_i_j) confusion matrix metrics."
         )
 
-    @staticmethod
-    def _calculate_grid_dims(n_plots: int) -> tuple[int, int]:
-        """Calculate dynamic grid dimensions based on model count."""
-        match n_plots:
-            case 1:
-                return 1, 1
-            case 2:
-                return 2, 1
-            case 3:
-                return 3, 1
-            case 4:
-                return 2, 2
-            case _:
-                return 3, math.ceil(n_plots / 3)
-
-    @staticmethod
-    def _fetch_last_split_value(
-        parsed: ParsedMetrics,
-        key: str,
-        split_name: str,
-    ) -> float | None:
-        """Fetch the final logged value of a metric for a given split."""
-        df = parsed.fetch(key)
-        splits = [str(s) for s in df["split"].unique()]
-        matched = next((s for s in splits if split_name in s.lower()), None)
-        if matched is None:
-            return None
-
-        split_df = df[df["split"] == matched]
-        if split_df.empty:
-            return None
-
-        return float(split_df["value"].iloc[-1])
-
     @classmethod
     def _extract_split_matrix(
         cls,
@@ -188,29 +175,12 @@ class ConfusionMatrixPlotter(Plotter):
             matrix: 2x2 ([[TN, FP], [FN, TP]]) or CxC numpy float array, or None if split absent.
         """
         if mode == "binary":
-            counts: dict[str, float] = {}
-            for key in cls.BINARY_METRICS:
-                val = cls._fetch_last_split_value(parsed, key, split_name)
-                if val is None:
-                    return None
-                counts[key] = val
+            vec = fetch_split_vector(parsed, cls.BINARY_MATRIX_ORDER, split_name)
+            return vec.reshape((2, 2)) if vec is not None else None
 
-            return np.array(
-                [
-                    [counts["tn"], counts["fp"]],
-                    [counts["fn"], counts["tp"]],
-                ],
-                dtype=float,
-            )
-
-        matrix = np.zeros((num_classes, num_classes), dtype=float)
-        for row in range(num_classes):
-            for col in range(num_classes):
-                val = cls._fetch_last_split_value(parsed, f"cm_{row}_{col}", split_name)
-                if val is None:
-                    return None
-                matrix[row, col] = val
-        return matrix
+        keys = [f"cm_{row}_{col}" for row in range(num_classes) for col in range(num_classes)]
+        vec = fetch_split_vector(parsed, keys, split_name)
+        return vec.reshape((num_classes, num_classes)) if vec is not None else None
 
     def _render_split_matrices(
         self,
@@ -222,7 +192,7 @@ class ConfusionMatrixPlotter(Plotter):
     ) -> Path:
         """Render a grid of confusion matrix heatmaps for one evaluation split."""
         n_plots = len(valid_matrices)
-        n_cols, n_rows = self._calculate_grid_dims(n_plots)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
         max_classes = max(matrix.shape[0] for _, matrix in valid_matrices)
 
         per_plot_w = max(4.6, 0.9 * max_classes)

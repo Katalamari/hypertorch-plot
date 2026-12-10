@@ -51,26 +51,6 @@ def mock_plotting_backend(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
-""" Layout & Grid Dimension Tests """
-
-
-@pytest.mark.parametrize(
-    "n_plots, expected_dims",
-    [
-        (1, (1, 1)),
-        (2, (2, 1)),
-        (3, (3, 1)),
-        (4, (2, 2)),
-        (5, (3, 2)),
-        (6, (3, 2)),
-        (7, (3, 3)),
-        (9, (3, 3)),
-    ],
-)
-def test_scatterplotter_calculate_grid_dims(n_plots: int, expected_dims: tuple[int, int]) -> None:
-    assert ScatterPlotter._calculate_grid_dims(n_plots) == expected_dims
-
-
 """ Data Extraction & Warning Tests """
 
 

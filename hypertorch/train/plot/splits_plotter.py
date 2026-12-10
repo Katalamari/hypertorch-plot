@@ -1,11 +1,21 @@
 from collections.abc import Sequence
-import math
 from pathlib import Path
 import re
 from typing import Any
 
 import numpy as np
 
+from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
+    detect_indexed_metric_count,
+    fetch_split_vector,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_split_with_fallback,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -112,16 +122,16 @@ class SplitsPlotter(Plotter):
             ImportError: If matplotlib is not installed.
         """
         plt = self._init_charting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
         group_counts, class_counts = self._validate_requirements(metrics_list, metric_names)
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = self._resolve_run_naming(is_multi, first_run_name)
-        dest_dir = self._resolve_dest_dir(
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -159,73 +169,27 @@ class SplitsPlotter(Plotter):
 
         return saved_plots
 
-    @staticmethod
-    def _calculate_grid_dims(n_plots: int) -> tuple[int, int]:
-        """Calculate (n_cols, n_rows) grid dimensions scaling as square-ish grids."""
-        n_cols = math.ceil(math.sqrt(n_plots))
-        n_rows = math.ceil(n_plots / n_cols)
-        return n_cols, n_rows
-
     @classmethod
     def _detect_group_count(cls, parsed: ParsedMetrics) -> int:
         """Detect and validate the number of score groups logged in ParsedMetrics."""
-        names = set(parsed.names())
-        indices = [
-            int(match.group(2))
-            for name in names
-            if (match := cls.SCORE_GROUP_PATTERN.match(name)) is not None
-        ]
-        if indices:
-            n_groups = max(indices) + 1
-            expected = {f"split_{k}_{g}" for g in range(n_groups) for k in ("pos", "neg")}
-            if n_groups >= 2 and expected.issubset(names):
-                return n_groups
-
-        run_id = parsed.experiment_name or "unknown"
-        raise ValueError(
-            f"ParsedMetrics '{run_id}' does not contain complete score-group metrics "
-            "(split_pos_{g}, split_neg_{g} for at least 2 groups)."
+        return detect_indexed_metric_count(
+            parsed,
+            cls.SCORE_GROUP_PATTERN,
+            ("split_pos_", "split_neg_"),
+            "score-group metrics (split_pos_{g}, split_neg_{g} for at least 2 groups)",
+            index_group=2,
         )
 
     @classmethod
     def _detect_class_count(cls, parsed: ParsedMetrics) -> int:
         """Detect and validate the number of dataset-split class counters in ParsedMetrics."""
-        names = set(parsed.names())
-        indices = [
-            int(match.group(1))
-            for name in names
-            if (match := cls.CLASS_COUNT_PATTERN.match(name)) is not None
-        ]
-        if indices:
-            n_classes = max(indices) + 1
-            expected = {f"split_class_{c}" for c in range(n_classes)}
-            if n_classes >= 2 and expected.issubset(names):
-                return n_classes
-
-        run_id = parsed.experiment_name or "unknown"
-        raise ValueError(
-            f"ParsedMetrics '{run_id}' does not contain complete dataset-split class counts "
-            "(split_class_{c} for at least 2 classes)."
+        return detect_indexed_metric_count(
+            parsed,
+            cls.CLASS_COUNT_PATTERN,
+            ("split_class_",),
+            "dataset-split class counts (split_class_{c} for at least 2 classes)",
+            index_group=1,
         )
-
-    @staticmethod
-    def _fetch_last_split_value(
-        parsed: ParsedMetrics,
-        key: str,
-        split_name: str,
-    ) -> float | None:
-        """Fetch the final logged value of a metric for a given split."""
-        df = parsed.fetch(key)
-        splits = [str(s) for s in df["split"].unique()]
-        matched = next((s for s in splits if split_name in s.lower()), None)
-        if matched is None:
-            return None
-
-        split_df = df[df["split"] == matched]
-        if split_df.empty:
-            return None
-
-        return float(split_df["value"].iloc[-1])
 
     @classmethod
     def _resolve_score_group_data(
@@ -234,12 +198,11 @@ class SplitsPlotter(Plotter):
         group_counts: list[int],
     ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray]]]:
         """Collect score-group counts from the primary (test) split, falling back to val."""
-        test_data = cls._collect_score_group_data(metrics_list, group_counts, cls.PRIMARY_SPLIT)
-        if test_data:
-            return cls.PRIMARY_SPLIT, test_data
-
-        val_data = cls._collect_score_group_data(metrics_list, group_counts, cls.FALLBACK_SPLIT)
-        return cls.FALLBACK_SPLIT, val_data
+        return resolve_split_with_fallback(
+            lambda split: cls._collect_score_group_data(metrics_list, group_counts, split),
+            cls.PRIMARY_SPLIT,
+            cls.FALLBACK_SPLIT,
+        )
 
     @classmethod
     def _collect_score_group_data(
@@ -266,15 +229,12 @@ class SplitsPlotter(Plotter):
         split_name: str,
     ) -> tuple[np.ndarray, np.ndarray] | None:
         """Extract (neg_counts, pos_counts) arrays for a single run and split."""
-        neg = np.zeros(n_groups, dtype=float)
-        pos = np.zeros(n_groups, dtype=float)
-        for g in range(n_groups):
-            neg_val = cls._fetch_last_split_value(parsed, f"split_neg_{g}", split_name)
-            pos_val = cls._fetch_last_split_value(parsed, f"split_pos_{g}", split_name)
-            if neg_val is None or pos_val is None:
-                return None
-            neg[g] = neg_val
-            pos[g] = pos_val
+        neg = fetch_split_vector(parsed, [f"split_neg_{g}" for g in range(n_groups)], split_name)
+        if neg is None:
+            return None
+        pos = fetch_split_vector(parsed, [f"split_pos_{g}" for g in range(n_groups)], split_name)
+        if pos is None:
+            return None
         return neg, pos
 
     @classmethod
@@ -300,26 +260,12 @@ class SplitsPlotter(Plotter):
     ) -> dict[str, np.ndarray]:
         """Extract class count arrays for every available split in (train, val, test)."""
         split_map: dict[str, np.ndarray] = {}
+        keys = [f"split_class_{c}" for c in range(n_classes)]
         for split_name in cls.DATASET_SPLITS:
-            counts = np.zeros(n_classes, dtype=float)
-            if cls._populate_split_class_counts(parsed, split_name, counts):
+            counts = fetch_split_vector(parsed, keys, split_name)
+            if counts is not None:
                 split_map[split_name] = counts
         return split_map
-
-    @classmethod
-    def _populate_split_class_counts(
-        cls,
-        parsed: ParsedMetrics,
-        split_name: str,
-        counts: np.ndarray,
-    ) -> bool:
-        """Populate class counts for one split; return False if any class is absent."""
-        for c in range(len(counts)):
-            val = cls._fetch_last_split_value(parsed, f"split_class_{c}", split_name)
-            if val is None:
-                return False
-            counts[c] = val
-        return True
 
     def _render_score_groups(
         self,
@@ -332,7 +278,7 @@ class SplitsPlotter(Plotter):
     ) -> Path:
         """Render 100% stacked bar charts comparing FALSE vs. TRUE across score groups."""
         n_plots = len(data)
-        n_cols, n_rows = self._calculate_grid_dims(n_plots)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
 
         fig, axes = plt.subplots(
             n_rows,
@@ -437,13 +383,12 @@ class SplitsPlotter(Plotter):
             ordered_splits = [s for s in self.DATASET_SPLITS if s in split_map]
             split_labels = [s.capitalize() for s in ordered_splits]
             x_pos = np.arange(len(ordered_splits))
-            matrix = np.vstack([split_map[s] for s in ordered_splits])  # (n_splits, n_classes)
+            matrix = np.vstack([split_map[s] for s in ordered_splits])
             n_classes = matrix.shape[1]
 
             split_totals = matrix.sum(axis=1)
             grand_total = float(split_totals.sum())
 
-            # Left panel: absolute sample counts and split share
             bottoms_vol = np.zeros(len(ordered_splits), dtype=float)
             bottoms_bal = np.zeros(len(ordered_splits), dtype=float)
             row_pcts = (

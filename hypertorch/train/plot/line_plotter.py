@@ -4,6 +4,17 @@ from typing import Any
 
 import pandas as pd
 
+from hypertorch.train.plot.plot_utils import (
+    format_label,
+    get_shade,
+    normalize_metrics,
+    resolve_dest_dir,
+    resolve_plots_dir,
+    resolve_run_naming,
+    resolve_target_metrics,
+    sanitize,
+    validate_metrics_list,
+)
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
@@ -34,11 +45,11 @@ class LinePlotter(Plotter):
             ImportError: If matplotlib is not installed.
         """
         plt = self._init_plotting()
-        metrics_list = self._normalize_metrics(metrics)
-        self._validate_metrics_list(metrics_list)
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
-        plots_dir = self._resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        targets = self._resolve_target_metrics(metrics_list, metric_names)
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        targets = resolve_target_metrics(metrics_list, metric_names)
         x_col = metrics_list[0].x_col
         palette = self.colourblind_palette
 
@@ -135,9 +146,9 @@ class LinePlotter(Plotter):
         """Construct, render, and save an individual metric line plot to disk."""
         is_multi = len(runs_with_metric) > 1
         first_run_name = runs_with_metric[0][1].experiment_name or "0"
-        title_prefix, suffix = self._resolve_run_naming(is_multi, first_run_name)
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
 
-        dest_dir = self._resolve_dest_dir(
+        dest_dir = resolve_dest_dir(
             plots_dir=plots_dir,
             is_multi=is_multi,
             total_runs=len(metrics_list),
@@ -177,7 +188,7 @@ class LinePlotter(Plotter):
 
                 s_idx = unique_splits.index(split_name)
                 if is_multi:
-                    color = self._get_shade(run_color, s_idx, len(unique_splits))
+                    color = get_shade(run_color, s_idx, len(unique_splits))
                     label = f"{run_label} ({split_name})"
                 else:
                     color = palette[s_idx % len(palette)]
@@ -206,7 +217,7 @@ class LinePlotter(Plotter):
                         markersize=markersize,
                     )
 
-        formatted_metric = self._format_label(var_name)
+        formatted_metric = format_label(var_name)
         ax.set_title(f"{title_prefix} — {formatted_metric}", fontsize=12, pad=10)
         ax.set_xlabel(x_col.capitalize())
         ax.set_ylabel(formatted_metric)
@@ -223,7 +234,7 @@ class LinePlotter(Plotter):
         else:
             ax.legend(title=legend_title, loc="best", framealpha=0.85)
 
-        clean_var = self._sanitize(var_name)
+        clean_var = sanitize(var_name)
         output_path = dest_dir / f"LinePlot_{clean_var}_{suffix}.png"
 
         ax.set_xlim(left=0)

@@ -3,14 +3,13 @@ from pathlib import Path
 import sys
 from unittest.mock import MagicMock
 import pytest
-import pandas as pd
 
 from hypertorch.train.plot import Plotter
 from hypertorch.types import ParsedMetrics
 
 
 class DummyPlotter(Plotter):
-    """Implementation of Plotter for unit testing."""
+    """Concrete implementation of Plotter for unit testing."""
 
     def plot(
         self,
@@ -23,6 +22,16 @@ class DummyPlotter(Plotter):
 
 
 """ ABC Enforcement & Dependency Initialization Tests """
+
+
+def test_plotter_cannot_instantiate_abc_directly() -> None:
+    assert Plotter.__abstractmethods__ == {"plot"}
+    plotter_cls: Any = Plotter
+    with pytest.raises(TypeError):
+        plotter_cls()
+
+    dummy = DummyPlotter()
+    assert dummy.plot(ParsedMetrics(x_col="epoch")) == []
 
 
 def test_plotter_is_plotting_available_returns_bool() -> None:
@@ -51,7 +60,7 @@ def test_plotter_init_plotting_success(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_plt.style.use.assert_called_once_with("seaborn-v0_8-whitegrid")
 
 
-def test_plotter_init_chatring_success() -> None:
+def test_plotter_init_charting_success() -> None:
     plt = Plotter._init_charting()
     assert plt is not None
 
