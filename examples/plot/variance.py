@@ -135,7 +135,7 @@ def main() -> None:
     print("\nParsing experiment metrics...")
     parser = LogParser()
     parser.discover_from_latest_dir(num=len(configs))
-    parsed_runs = parser.parse_all()
+    parsed_runs = parser.parse_discovery()
 
     print("Generating multi-seed variance violin plots...")
     plotter = VariancePlotter()

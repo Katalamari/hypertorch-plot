@@ -238,7 +238,7 @@ def main() -> None:
     print("\nParsing experiment metrics...")
     parser = LogParser()
     parser.discover_from_latest_dir(num=1)
-    parsed_runs = parser.parse_all()
+    parsed_runs = parser.parse_discovery()
 
     print("Generating curve plots (ROC, TOC, DET, PR, Calibration)...")
     plotter = CurveGraphPlotter(

@@ -380,7 +380,7 @@ class LogParser:
 
         return parsed_metrics
 
-    def parse_all(
+    def parse_discovery(
         self,
         experiment_name: str | None = None,
         model_name: str | None = None,

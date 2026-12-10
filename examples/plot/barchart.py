@@ -142,7 +142,7 @@ def main() -> None:
     print("\nParsing experiment metrics...")
     parser = LogParser()
     parser.discover_latest_metrics(num=3)
-    parsed_runs = parser.parse_all()
+    parsed_runs = parser.parse_discovery()
 
     print("Generating Train vs. Val generalization scatter plots...")
     plotter = BarChartPlotter()

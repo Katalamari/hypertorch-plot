@@ -383,7 +383,7 @@ def test_logparser_parse_all_and_parse_queue(tmp_path: Path) -> None:
     parser = LogParser(logs_dir)
     parser.discover_directory("experiment_10")
 
-    parsed_list = parser.parse_all()
+    parsed_list = parser.parse_discovery()
     assert len(parsed_list) == 1
     metrics = parsed_list[0]
 
@@ -402,7 +402,7 @@ def test_logparser_parse_all_empty_queue_raises_error(tmp_path: Path) -> None:
     parser = LogParser(logs_dir)
 
     with pytest.raises(ValueError, match="No directories queued in LogParser"):
-        parser.parse_all()
+        parser.parse_discovery()
 
 
 def test_logparser_parse_variadic_directories_and_files(tmp_path: Path) -> None:

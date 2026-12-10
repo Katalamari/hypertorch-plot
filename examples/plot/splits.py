@@ -202,7 +202,7 @@ def main() -> None:
     print("\nParsing experiment metrics...")
     parser = LogParser()
     parser.discover_latest_metrics(num=1)
-    parsed_runs = parser.parse_all()
+    parsed_runs = parser.parse_discovery()
 
     print("Generating split plots (Score Groups & Dataset Splits)...")
     plotter = SplitsPlotter(
