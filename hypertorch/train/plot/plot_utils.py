@@ -294,15 +294,30 @@ def detect_indexed_metric_count(
     raise ValueError(f"ParsedMetrics '{run_id}' does not contain complete {description}.")
 
 
+def resolve_run_label(parsed: ParsedMetrics, idx: int) -> str:
+    """Resolve the display label for a single ParsedMetrics run."""
+    model_name = (parsed.model_name or "").strip()
+    if model_name and model_name != "Not-Specified":
+        label = model_name
+    elif parsed.experiment_name:
+        label = parsed.experiment_name
+    else:
+        label = f"run_{idx}"
+
+    if parsed.model_run is not None:
+        return f"{label} (run {parsed.model_run})"
+    return label
+
+
 def collect_composite_split_data(
-    metrics_list: list[ParsedMetrics],
+    metrics_list: Sequence[ParsedMetrics],
     targets: Sequence[str],
     split_name: str,
 ) -> list[tuple[str, dict[str, float]]]:
     """Collect final target metric values for one split per run."""
     comp_data: list[tuple[str, dict[str, float]]] = []
     for run_idx, m in enumerate(metrics_list):
-        run_label = m.experiment_name or f"run_{run_idx}"
+        run_label = resolve_run_label(m, run_idx)
         model_metrics: dict[str, float] = {}
         for var_name in targets:
             val = fetch_last_split_value(m, var_name, split_name)
@@ -314,7 +329,7 @@ def collect_composite_split_data(
 
 
 def collect_ranked_split_scores(
-    metrics_list: list[ParsedMetrics],
+    metrics_list: Sequence[ParsedMetrics],
     var_name: str,
     split_name: str,
 ) -> list[tuple[str, float]]:
@@ -323,7 +338,7 @@ def collect_ranked_split_scores(
     for run_idx, m in enumerate(metrics_list):
         val = fetch_last_split_value(m, var_name, split_name)
         if val is not None:
-            run_label = m.experiment_name or f"run_{run_idx}"
+            run_label = resolve_run_label(m, run_idx)
             scores.append((run_label, val))
     scores.sort(key=lambda item: item[1], reverse=True)
     return scores
@@ -339,6 +354,10 @@ def clean_experiment_name(raw_name: str) -> str:
 
 def resolve_model_group(parsed: ParsedMetrics, fallback_idx: int) -> str:
     """Resolve the canonical model name used to aggregate multiple seeds."""
+    model_name = (parsed.model_name or "").strip()
+    if model_name and model_name != "Not-Specified":
+        return clean_experiment_name(model_name)
+
     candidates: list[str] = []
     if parsed.experiment_name:
         candidates.append(parsed.experiment_name)

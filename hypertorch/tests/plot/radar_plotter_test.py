@@ -18,31 +18,20 @@ def mock_plotting_backend(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Mock matplotlib in sys.modules and importlib to run headless."""
     mock_matplotlib = MagicMock()
     mock_plt = MagicMock()
-
-    def fake_barh(*args: Any, **kwargs: Any) -> list[MagicMock]:
-        widths = args[1] if len(args) > 1 else kwargs.get("width", [])
-        return [MagicMock() for _ in range(len(widths))]
-
-    def fake_bar(*args: Any, **kwargs: Any) -> list[MagicMock]:
-        heights = args[1] if len(args) > 1 else kwargs.get("height", [])
-        return [MagicMock() for _ in range(len(heights))]
+    grid_axes_calls: list[list[MagicMock]] = []
+    single_axes_calls: list[MagicMock] = []
 
     def fake_subplots(*args: Any, **kwargs: Any) -> tuple[MagicMock, Any]:
         fig = MagicMock()
         if kwargs.get("squeeze") is False or (args and len(args) >= 2):
-            axes_list = []
-            for _ in range(12):
-                ax = MagicMock()
-                ax.barh.side_effect = fake_barh
-                ax.bar.side_effect = fake_bar
-                axes_list.append(ax)
+            axes_list = [MagicMock() for _ in range(12)]
+            grid_axes_calls.append(axes_list)
             ax_container = MagicMock()
             ax_container.flatten.return_value = axes_list
             return fig, ax_container
 
         ax = MagicMock()
-        ax.barh.side_effect = fake_barh
-        ax.bar.side_effect = fake_bar
+        single_axes_calls.append(ax)
         return fig, ax
 
     mock_plt.subplots.side_effect = fake_subplots
@@ -65,6 +54,8 @@ def mock_plotting_backend(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return {
         "matplotlib": mock_matplotlib,
         "plt": mock_plt,
+        "grid_axes": grid_axes_calls,
+        "single_axes": single_axes_calls,
     }
 
 
@@ -73,12 +64,18 @@ def _make_parsed_metrics(
     experiment_name: str | None = "run_0",
     experiment_dir: Path | None = None,
     x_col: str = "epoch",
+    model_name: str | None = None,
+    model_run: str | None = None,
+    dataset: str | None = None,
 ) -> MagicMock:
     """Create a spec-compliant mock ParsedMetrics instance for unit testing."""
     parsed = MagicMock(spec=ParsedMetrics)
     parsed.x_col = x_col
     parsed.experiment_name = experiment_name
     parsed.experiment_dir = experiment_dir
+    parsed.model_name = model_name
+    parsed.model_run = model_run
+    parsed.dataset = dataset
     parsed.__len__.return_value = len(metric_frames)
     parsed.names.return_value = list(metric_frames.keys())
     parsed.__contains__.side_effect = lambda key: key in metric_frames
@@ -94,6 +91,9 @@ def _make_df(rows: list[tuple[int, str, float]]) -> pd.DataFrame:
 def _make_radar_metrics(
     tmp_path: Path,
     experiment_name: str | None = "gcn_model",
+    model_name: str | None = None,
+    model_run: str | None = None,
+    dataset: str | None = None,
     splits: tuple[str, ...] = ("val", "test"),
     scores: dict[str, float] | None = None,
 ) -> MagicMock:
@@ -119,7 +119,14 @@ def _make_radar_metrics(
     dir_name = experiment_name or "unnamed_run"
     exp_dir = tmp_path / dir_name
     exp_dir.mkdir(parents=True, exist_ok=True)
-    return _make_parsed_metrics(frames, experiment_name=experiment_name, experiment_dir=exp_dir)
+    return _make_parsed_metrics(
+        frames,
+        experiment_name=experiment_name,
+        experiment_dir=exp_dir,
+        model_name=model_name,
+        model_run=model_run,
+        dataset=dataset,
+    )
 
 
 """Angles & axis limits"""
@@ -200,6 +207,45 @@ def test_collect_composite_data_handles_missing_metrics_and_splits(tmp_path: Pat
     assert collected[1] == ("partial", {"accuracy": 0.75})
 
 
+def test_collect_composite_data_uses_model_name_and_run_metadata(tmp_path: Path) -> None:
+    runs = [
+        _make_radar_metrics(
+            tmp_path,
+            experiment_name="experiment_0",
+            model_name="version_max",
+            splits=("test",),
+            scores={"accuracy": 0.9, "f1": 0.85, "auc": 0.92},
+        ),
+        _make_radar_metrics(
+            tmp_path,
+            experiment_name="experiment_0",
+            model_name="gcn",
+            model_run="2",
+            splits=("test",),
+            scores={"accuracy": 0.8, "f1": 0.78, "auc": 0.84},
+        ),
+        _make_radar_metrics(
+            tmp_path,
+            experiment_name="experiment_0",
+            model_name="Not-Specified",
+            splits=("test",),
+            scores={"accuracy": 0.7, "f1": 0.68, "auc": 0.74},
+        ),
+    ]
+
+    collected = collect_composite_split_data(
+        runs,
+        targets=["accuracy", "f1", "auc"],
+        split_name="test",
+    )
+
+    assert [label for label, _ in collected] == [
+        "version_max",
+        "gcn (run 2)",
+        "experiment_0",
+    ]
+
+
 """Rendering & validation"""
 
 
@@ -241,6 +287,48 @@ def test_plot_multi_run_comparison_no_warning(tmp_path: Path) -> None:
     }
     assert all(p.parent == tmp_path / "plots" / "comparison" for p in saved)
     assert all(p.exists() for p in saved)
+
+
+def test_plot_shared_experiment_name_assigns_distinct_styles_and_model_labels(
+    tmp_path: Path,
+    mock_plotting_backend: dict[str, Any],
+) -> None:
+    model_names = ["version_max", "version_min", "version_mean"]
+    runs = [
+        _make_radar_metrics(
+            tmp_path,
+            experiment_name="experiment_0",
+            model_name=name,
+            scores={"accuracy": 0.7 + i * 0.05, "f1": 0.68 + i * 0.05, "auc": 0.8 + i * 0.04},
+        )
+        for i, name in enumerate(model_names)
+    ]
+    plotter = RadarPlotter()
+
+    saved = plotter.plot(runs, output_dir=tmp_path)
+    assert len(saved) == 2
+
+    grid_axes = mock_plotting_backend["grid_axes"][0]
+    overlapped_ax = mock_plotting_backend["single_axes"][0]
+
+    expected_colors = RadarPlotter.colourblind_palette[:3]
+    expected_markers = RadarPlotter.marker_succession[:3]
+
+    # Individual radar subplots use model_name titles and distinct styles
+    for idx, expected_label in enumerate(model_names):
+        ax = grid_axes[idx]
+        assert ax.set_title.call_args.args[0] == expected_label
+        plot_kwargs = ax.plot.call_args.kwargs
+        assert plot_kwargs["color"] == expected_colors[idx]
+        assert plot_kwargs["marker"] == expected_markers[idx]
+
+    # Overlapped radar chart uses matching distinct styles and legend labels
+    assert len(overlapped_ax.plot.call_args_list) == 3
+    for idx, expected_label in enumerate(model_names):
+        plot_kwargs = overlapped_ax.plot.call_args_list[idx].kwargs
+        assert plot_kwargs["label"] == expected_label
+        assert plot_kwargs["color"] == expected_colors[idx]
+        assert plot_kwargs["marker"] == expected_markers[idx]
 
 
 def test_plot_full_grid_without_empty_axes(tmp_path: Path) -> None:

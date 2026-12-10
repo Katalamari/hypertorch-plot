@@ -94,14 +94,14 @@ class RadarPlotter(Plotter):
             create_subfolder=create_subfolder,
         )
 
-        # Persistent color and marker assignment per model across both charts
-        model_styles = {
-            (m.experiment_name or f"run_{i}"): (
+        # Persistent color and marker assignment per entry across both charts
+        model_styles = [
+            (
                 self.colourblind_palette[i % len(self.colourblind_palette)],
                 self.marker_succession[i % len(self.marker_succession)],
             )
-            for i, m in enumerate(metrics_list)
-        }
+            for i in range(len(comp_data))
+        ]
 
         all_values = [v for _, m in comp_data for v in m.values()]
         r_min, r_max = self._resolve_axis_limits(all_values)
@@ -179,7 +179,7 @@ class RadarPlotter(Plotter):
         self,
         targets: list[str],
         comp_data: list[tuple[str, dict[str, float]]],
-        model_styles: dict[str, tuple[str, str]],
+        model_styles: list[tuple[str, str]],
         r_bounds: tuple[float, float],
         title_prefix: str,
         suffix: str,
@@ -202,7 +202,7 @@ class RadarPlotter(Plotter):
 
         for idx, (run_label, model_metrics) in enumerate(comp_data):
             ax = flat_axes[idx]
-            color, marker = model_styles[run_label]
+            color, marker = model_styles[idx]
             vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
             vals.append(vals[0])
 
@@ -238,7 +238,7 @@ class RadarPlotter(Plotter):
         self,
         targets: list[str],
         comp_data: list[tuple[str, dict[str, float]]],
-        model_styles: dict[str, tuple[str, str]],
+        model_styles: list[tuple[str, str]],
         r_bounds: tuple[float, float],
         title_prefix: str,
         suffix: str,
@@ -251,8 +251,8 @@ class RadarPlotter(Plotter):
 
         self._configure_polar_axis(ax, angles, targets, r_bounds, label_fontsize=9.5)
 
-        for run_label, model_metrics in comp_data:
-            color, marker = model_styles[run_label]
+        for idx, (run_label, model_metrics) in enumerate(comp_data):
+            color, marker = model_styles[idx]
             vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
             vals.append(vals[0])
 
