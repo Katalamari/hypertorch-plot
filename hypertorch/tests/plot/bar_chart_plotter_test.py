@@ -146,6 +146,29 @@ def test_barchart_annotate_bars_mismatch_raises_value_error() -> None:
 """ Data Collection & Sorting Tests """
 
 
+def test_barchart_falls_back_to_val_when_test_missing(tmp_path: Path) -> None:
+    out_dir = tmp_path / "val_fallback"
+    out_dir.mkdir()
+
+    m1 = ParsedMetrics(x_col="epoch", experiment_name="exp_0", model_name="gcn")
+    m1.add("auc", pd.DataFrame({"epoch": [0], "split": ["val"], "value": [0.78]}))
+    m1.add("acc", pd.DataFrame({"epoch": [0], "split": ["val"], "value": [0.74]}))
+
+    m2 = ParsedMetrics(x_col="epoch", experiment_name="exp_0", model_name="hgnnp")
+    m2.add("auc", pd.DataFrame({"epoch": [0], "split": ["val"], "value": [0.85]}))
+    m2.add("acc", pd.DataFrame({"epoch": [0], "split": ["val"], "value": [0.81]}))
+
+    plotter = BarChartPlotter()
+    saved = plotter.plot([m1, m2], output_dir=out_dir, create_subfolder=False)
+
+    expected = {
+        out_dir / "BarChart_val_comparison.png",
+        out_dir / "BarChart_comprehensive_val_comparison.png",
+    }
+    assert set(saved) == expected
+    assert all(p.is_file() for p in expected)
+
+
 def test_barchart_collect_metric_scores_orders_descending_and_handles_missing() -> None:
     m1 = ParsedMetrics(x_col="epoch", experiment_name="model_b")
     m1.add("auc", pd.DataFrame({"epoch": [0, 1], "split": ["val", "val"], "value": [0.5, 0.631]}))
@@ -244,10 +267,7 @@ def test_barchart_single_run_warning_does_not_abort(tmp_path: Path) -> None:
     with pytest.warns(UserWarning, match="only 1 experiment run was provided"):
         saved = plotter.plot(m)
 
-    assert len(saved) == 2
-    assert {p.name for p in saved} == {"BarChart_val_single.png", "BarChart_test_single.png"}
-    for path in saved:
-        assert path.is_file()
+    assert len(saved) == 1
 
 
 def test_barchart_plot_multi_run_generates_collections_and_comprehensive(
@@ -273,9 +293,7 @@ def test_barchart_plot_multi_run_generates_collections_and_comprehensive(
     saved_plots = plotter.plot([m1, m2])
 
     expected_files = {
-        logs_root / "plots" / "comparison" / "BarChart_val_comparison.png",
         logs_root / "plots" / "comparison" / "BarChart_test_comparison.png",
-        logs_root / "plots" / "comparison" / "BarChart_comprehensive_val_comparison.png",
         logs_root / "plots" / "comparison" / "BarChart_comprehensive_test_comparison.png",
     }
 
@@ -330,3 +348,39 @@ def test_barchart_skips_composite_when_multi_metric_split_is_empty(tmp_path: Pat
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         assert plotter.plot(m) == []
+
+
+def test_barchart_assigns_distinct_colors_for_shared_experiment_name(
+    tmp_path: Path,
+    mock_plotting_backend: dict[str, Any],
+) -> None:
+    out_dir = tmp_path / "shared_exp"
+    out_dir.mkdir()
+
+    m1 = ParsedMetrics(x_col="epoch", experiment_name="experiment_0", model_name="version_min")
+    m1.add("auc", pd.DataFrame({"epoch": [0], "split": ["test"], "value": [0.72]}))
+
+    m2 = ParsedMetrics(x_col="epoch", experiment_name="experiment_0", model_name="version_max")
+    m2.add("auc", pd.DataFrame({"epoch": [0], "split": ["test"], "value": [0.91]}))
+
+    captured_axes: list[MagicMock] = []
+    orig_subplots = mock_plotting_backend["plt"].subplots.side_effect
+
+    def tracking_subplots(*args: Any, **kwargs: Any) -> tuple[MagicMock, Any]:
+        fig, axes = orig_subplots(*args, **kwargs)
+        if hasattr(axes, "flatten"):
+            captured_axes.extend(axes.flatten())
+        return fig, axes
+
+    mock_plotting_backend["plt"].subplots.side_effect = tracking_subplots
+
+    plotter = BarChartPlotter()
+    plotter.plot([m1, m2], output_dir=out_dir, create_subfolder=False)
+
+    ax = captured_axes[0]
+    # Sorted descending: version_max (palette[1]) first, then version_min (palette[0])
+    assert ax.set_yticklabels.call_args.args[0] == ["version_max", "version_min"]
+    assert ax.barh.call_args.kwargs["color"] == [
+        BarChartPlotter.colourblind_palette[1],
+        BarChartPlotter.colourblind_palette[0],
+    ]

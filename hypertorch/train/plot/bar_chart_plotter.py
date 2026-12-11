@@ -13,7 +13,9 @@ from hypertorch.train.plot.plot_utils import (
     normalize_metrics,
     resolve_dest_dir,
     resolve_plots_dir,
+    resolve_run_label,
     resolve_run_naming,
+    resolve_split_with_fallback,
     resolve_target_metrics,
     validate_metrics_list,
 )
@@ -24,8 +26,12 @@ from hypertorch.types.parsed_metrics import ParsedMetrics
 class BarChartPlotter(Plotter):
     """
     Generates consolidated horizontal bar chart collections and multi-metric vertical
-    column charts for Val and Test splits, with persistent model colors and sorted leaderboards.
+    column charts for the Test split (fallback: Val), with persistent model colors and
+    sorted leaderboards.
     """
+
+    PRIMARY_SPLIT: str = "test"
+    FALLBACK_SPLIT: str = "val"
 
     def __init__(self, zero_baseline: bool = False) -> None:
         """
@@ -43,7 +49,8 @@ class BarChartPlotter(Plotter):
         create_subfolder: bool = True,
     ) -> list[Path]:
         """
-        Render consolidated metric collections and comprehensive vertical column charts.
+        Render consolidated metric collections and comprehensive vertical column charts
+        for the test split (falling back to val when test is unavailable).
 
         Args:
             metrics: Single ParsedMetrics or sequence of metrics to plot.
@@ -73,6 +80,14 @@ class BarChartPlotter(Plotter):
         if not targets:
             return []
 
+        split_name, valid_metric_data = resolve_split_with_fallback(
+            lambda split: self._collect_split_metrics(metrics_list, targets, split),
+            self.PRIMARY_SPLIT,
+            self.FALLBACK_SPLIT,
+        )
+        if not valid_metric_data:
+            return []
+
         plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
         is_multi = len(metrics_list) > 1
         first_run_name = metrics_list[0].experiment_name or "0"
@@ -84,43 +99,50 @@ class BarChartPlotter(Plotter):
             create_subfolder=create_subfolder,
         )
 
-        # Persistent color assignment per model
+        # Persistent color assignment per model matching resolve_run_label()
         model_colors = {
-            (m.experiment_name or f"run_{i}"): self.colourblind_palette[
-                i % len(self.colourblind_palette)
-            ]
+            resolve_run_label(m, i): self.colourblind_palette[i % len(self.colourblind_palette)]
             for i, m in enumerate(metrics_list)
         }
 
-        saved_plots: list[Path] = []
-
-        for split_name in ("val", "test"):
-            coll_path = self._render_split_collection(
+        saved_plots: list[Path] = [
+            self._render_split_collection(
                 split_name=split_name,
-                targets=targets,
-                metrics_list=metrics_list,
+                valid_metric_data=valid_metric_data,
                 model_colors=model_colors,
                 dest_dir=dest_dir,
                 suffix=suffix,
                 plt=plt,
             )
-            if coll_path is not None:
-                saved_plots.append(coll_path)
+        ]
 
-            if len(targets) > 1:
-                comp_data = collect_composite_split_data(metrics_list, targets, split_name)
-                if comp_data:
-                    comp_path = self._render_composite_split_chart(
-                        split_name=split_name,
-                        targets=targets,
-                        comp_data=comp_data,
-                        dest_dir=dest_dir,
-                        suffix=suffix,
-                        plt=plt,
-                    )
-                    saved_plots.append(comp_path)
+        if len(targets) > 1:
+            comp_data = collect_composite_split_data(metrics_list, targets, split_name)
+            comp_path = self._render_composite_split_chart(
+                split_name=split_name,
+                targets=targets,
+                comp_data=comp_data,
+                dest_dir=dest_dir,
+                suffix=suffix,
+                plt=plt,
+            )
+            saved_plots.append(comp_path)
 
         return saved_plots
+
+    @staticmethod
+    def _collect_split_metrics(
+        metrics_list: Sequence[ParsedMetrics],
+        targets: Sequence[str],
+        split_name: str,
+    ) -> list[tuple[str, list[tuple[str, float]]]]:
+        """Collect ranked per-metric score lists for one split."""
+        valid_metric_data: list[tuple[str, list[tuple[str, float]]]] = []
+        for var_name in targets:
+            scores = collect_ranked_split_scores(metrics_list, var_name, split_name)
+            if scores:
+                valid_metric_data.append((var_name, scores))
+        return valid_metric_data
 
     def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
         """Calculate dynamic zoom or zero-anchored metric axis bounds."""
@@ -182,23 +204,13 @@ class BarChartPlotter(Plotter):
     def _render_split_collection(
         self,
         split_name: str,
-        targets: list[str],
-        metrics_list: list[ParsedMetrics],
+        valid_metric_data: list[tuple[str, list[tuple[str, float]]]],
         model_colors: dict[str, str],
         dest_dir: Path,
         suffix: str,
         plt: Any,
-    ) -> Path | None:
+    ) -> Path:
         """Render a collection figure with horizontal metric subplots for one split."""
-        valid_metric_data: list[tuple[str, list[tuple[str, float]]]] = []
-        for var_name in targets:
-            scores = collect_ranked_split_scores(metrics_list, var_name, split_name)
-            if scores:
-                valid_metric_data.append((var_name, scores))
-
-        if not valid_metric_data:
-            return None
-
         n_plots = len(valid_metric_data)
         n_cols, n_rows = calculate_grid_dims(n_plots)
         max_models = max(len(s) for _, s in valid_metric_data)

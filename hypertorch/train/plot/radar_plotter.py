@@ -222,7 +222,7 @@ class RadarPlotter(Plotter):
             flat_axes[empty_idx].set_visible(False)
 
         fig.suptitle(
-            f"{title_prefix} — Individual Radar Charts ({self.SPLIT_NAME.capitalize()})",
+            f"{title_prefix} -— Individual Radar Charts —- ({self.SPLIT_NAME.capitalize()})",
             fontsize=13,
             fontweight="bold",
             y=1.02,
