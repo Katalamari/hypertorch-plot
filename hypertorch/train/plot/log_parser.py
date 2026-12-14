@@ -62,6 +62,74 @@ class LogParser:
         except OSError:
             return 0.0
 
+    @staticmethod
+    def _normalize_run_id(raw_run: Any) -> str | None:
+        """Normalize a raw model_run cell value into a stripped str or None."""
+        if pd.isna(raw_run):
+            return None
+        if (
+            isinstance(raw_run, numbers.Real)
+            and not isinstance(raw_run, bool)
+            and float(raw_run).is_integer()
+        ):
+            return str(int(float(raw_run)))
+        text = str(raw_run).strip()
+        return text or None
+
+    @staticmethod
+    def _normalize_str_meta(raw_val: Any) -> str | None:
+        """Normalize a raw string metadata cell value into a stripped str or None."""
+        if pd.isna(raw_val):
+            return None
+        text = str(raw_val).strip()
+        return text or None
+
+    @staticmethod
+    def _build_parsed_metrics(
+        df: pd.DataFrame,
+        x_col: str,
+        metric_cols: list[str],
+        variables: list[str],
+        csv_path: Path,
+        experiment_dir: Path,
+        experiment_name: str,
+        dataset: str | None = None,
+        model_name: str | None = None,
+        model_run: int | str | None = None,
+    ) -> ParsedMetrics:
+        """Melt metric columns for a single run DataFrame into a ParsedMetrics container."""
+        parsed = ParsedMetrics(
+            x_col=x_col,
+            csv_path=csv_path,
+            experiment_dir=experiment_dir,
+            experiment_name=experiment_name,
+            dataset=dataset,
+            model_name=model_name,
+            model_run=model_run,
+        )
+
+        for var_name in variables:
+            matching_cols = [
+                c
+                for c in metric_cols
+                if c == var_name or ("/" in c and c.split("/", 1)[1] == var_name)
+            ]
+
+            melted = df.melt(
+                id_vars=[x_col],
+                value_vars=matching_cols,
+                var_name="split",
+                value_name="value",
+            ).dropna(subset=["value"])
+
+            if melted.empty:
+                continue
+
+            melted["split"] = melted["split"].astype(str).str.split("/").str[0]
+            parsed.add(var_name, melted)
+
+        return parsed
+
     @classmethod
     def _iter_csvs(cls, root: str | Path, max_depth: int = 4) -> Iterator[Path]:
         """
@@ -128,6 +196,204 @@ class LogParser:
             mapping: Shallow copy mapping of directory Paths to lists of linked CSV Paths.
         """
         return {d: list(csvs) for d, csvs in self._dir_to_csvs.items()}
+
+    def _resolve_location_metadata(
+        self,
+        resolved_path: Path,
+        experiment_name: str | None = None,
+        model_name: str | None = None,
+    ) -> tuple[Path, str, str]:
+        """
+        Infer experiment directory, experiment_name, and model_name from a CSV path.
+
+        If no explicit experiment_name is given, uses the ancestor directory matching
+        'experiment_*' (or falls back to the top-level run directory). If no explicit
+        model_name is given, uses the CSV parent directory's name, or 'Not-Specified'
+        when the CSV sits directly inside the experiment directory.
+        """
+        exp_dir = next(
+            (
+                parent
+                for parent in resolved_path.parents
+                if parent.name.lower().startswith("experiment")
+            ),
+            None,
+        )
+        if exp_dir is None:
+            if resolved_path.is_relative_to(self._base_logs_dir):
+                rel_parts = resolved_path.relative_to(self._base_logs_dir).parts
+                exp_dir = (
+                    self._base_logs_dir / rel_parts[0]
+                    if len(rel_parts) > 1
+                    else resolved_path.parent
+                )
+            else:
+                exp_dir = resolved_path.parent
+
+        inferred_exp_name = exp_dir.name
+        inferred_model_name = (
+            "Not-Specified" if resolved_path.parent == exp_dir else resolved_path.parent.name
+        )
+
+        final_exp_name = experiment_name if experiment_name is not None else inferred_exp_name
+        final_model_name = model_name if model_name is not None else inferred_model_name
+        return exp_dir, final_exp_name, final_model_name
+
+    def _parse_file(
+        self,
+        csv_path: Path,
+        experiment_name: str | None = None,
+        model_name: str | None = None,
+    ) -> list[ParsedMetrics]:
+        """
+        Validate, reshape, and load raw CSV data into tidy ParsedMetrics containers.
+
+        Supports both single-run CSV logs and composite multi-experiment/model/run CSVs
+        containing `dataset`, `model_name`, and/or `model_run` metadata columns.
+
+        Args:
+            csv_path: Path to the target CSV metric log file.
+            experiment_name: Optional explicit experiment name override.
+            model_name: Optional explicit model name override.
+
+        Returns:
+            parsed_runs: List of tidy ParsedMetrics containers holding split-indexed metrics.
+        """
+        raw_df, resolved_path = self._load_csv(csv_path)
+        exp_dir, resolved_exp_name, resolved_model_name = self._resolve_location_metadata(
+            resolved_path,
+            experiment_name=experiment_name,
+            model_name=model_name,
+        )
+
+        present_meta_cols = [c for c in self.COMPOSITE_METADATA_COLS if c in raw_df.columns]
+        non_meta_cols = [c for c in raw_df.columns if c not in self.COMPOSITE_METADATA_COLS]
+        fallback_col = non_meta_cols[0] if non_meta_cols else str(raw_df.columns[0])
+
+        x_col = (
+            "epoch"
+            if "epoch" in raw_df.columns
+            else ("step" if "step" in raw_df.columns else fallback_col)
+        )
+
+        tracking_cols = {"epoch", "step", x_col, *self.COMPOSITE_METADATA_COLS}
+        metric_cols = [c for c in raw_df.columns if c not in tracking_cols]
+
+        variables: list[str] = []
+        for col in metric_cols:
+            clean_var = col.split("/", 1)[1] if "/" in col else col
+            if clean_var not in tracking_cols and clean_var not in variables:
+                variables.append(clean_var)
+
+        if not present_meta_cols:
+            return [
+                self._build_parsed_metrics(
+                    df=raw_df,
+                    x_col=x_col,
+                    metric_cols=metric_cols,
+                    variables=variables,
+                    csv_path=resolved_path,
+                    experiment_dir=exp_dir,
+                    experiment_name=resolved_exp_name,
+                    model_name=resolved_model_name,
+                )
+            ]
+
+        parsed_runs: list[ParsedMetrics] = []
+        for group_keys, group_df in raw_df.groupby(present_meta_cols, sort=False, dropna=False):
+            key_tuple = group_keys if isinstance(group_keys, tuple) else (group_keys,)
+            meta_map = dict(zip(present_meta_cols, key_tuple, strict=True))
+
+            dataset_val = self._normalize_str_meta(meta_map.get("dataset"))
+            model_val = self._normalize_str_meta(meta_map.get("model_name"))
+            run_val = self._normalize_run_id(meta_map.get("model_run"))
+
+            final_exp = (
+                experiment_name
+                if experiment_name is not None
+                else (dataset_val if dataset_val is not None else resolved_exp_name)
+            )
+            final_model = (
+                model_name
+                if model_name is not None
+                else (model_val if model_val is not None else resolved_model_name)
+            )
+
+            run_exp_dir = exp_dir
+            if dataset_val is not None:
+                candidate_dir = resolved_path.parent / dataset_val
+                if candidate_dir.is_dir():
+                    run_exp_dir = candidate_dir
+
+            parsed_runs.append(
+                self._build_parsed_metrics(
+                    df=group_df,
+                    x_col=x_col,
+                    metric_cols=metric_cols,
+                    variables=variables,
+                    csv_path=resolved_path,
+                    experiment_dir=run_exp_dir,
+                    experiment_name=re.sub(r'[\/:*?"<>|]', "_", final_exp),
+                    dataset=dataset_val,
+                    model_name=final_model,
+                    model_run=run_val,
+                )
+            )
+
+        return parsed_runs
+
+    def _resolve_and_validate_path(self, path: str | Path) -> Path:
+        """
+        Validate that a file exists and has a valid CSV extension.
+
+        Args:
+            path: Target file path to validate.
+
+        Returns:
+            target_path: Validated, absolute Path to the CSV file.
+
+        Raises:
+            ValueError: If the file does not have a .csv extension.
+            FileNotFoundError: If the CSV file does not exist on disk.
+        """
+        target_path = self._normalize_path(path)
+
+        if target_path.suffix.lower() != ".csv":
+            raise ValueError(f"File '{target_path}' is not a CSV file.")
+
+        if not target_path.is_file():
+            raise FileNotFoundError(f"CSV file '{target_path}' does not exist.")
+
+        return target_path
+
+    def _load_csv(self, path: str | Path) -> tuple[pd.DataFrame, Path]:
+        """
+        Load raw CSV log data into a pandas DataFrame.
+
+        Args:
+            path: File path of the CSV log to read.
+
+        Returns:
+            result: Tuple of (raw_df, resolved_path).
+
+        Raises:
+            ValueError: If the CSV file is completely empty.
+            FileNotFoundError: If the CSV file does not exist.
+        """
+        resolved_path = self._resolve_and_validate_path(path)
+        try:
+            raw_df = pd.read_csv(resolved_path)
+        except pd.errors.EmptyDataError:
+            raise ValueError(f"CSV file '{resolved_path}' is completely empty.") from None
+
+        if raw_df.empty:
+            warnings.warn(
+                f"CSV file '{resolved_path}' contains headers but no data rows.",
+                category=UserWarning,
+                stacklevel=2,
+            )
+
+        return raw_df, resolved_path
 
     def move_base_dir(self, new_base_dir: str | Path) -> None:
         """
@@ -417,269 +683,3 @@ class LogParser:
                 )
 
         return parsed_metrics
-
-    def _resolve_location_metadata(
-        self,
-        resolved_path: Path,
-        experiment_name: str | None = None,
-        model_name: str | None = None,
-    ) -> tuple[Path, str, str]:
-        """
-        Infer experiment directory, experiment_name, and model_name from a CSV path.
-
-        If no explicit experiment_name is given, uses the ancestor directory matching
-        'experiment_*' (or falls back to the top-level run directory). If no explicit
-        model_name is given, uses the CSV parent directory's name, or 'Not-Specified'
-        when the CSV sits directly inside the experiment directory.
-        """
-        exp_dir = next(
-            (
-                parent
-                for parent in resolved_path.parents
-                if parent.name.lower().startswith("experiment")
-            ),
-            None,
-        )
-        if exp_dir is None:
-            if resolved_path.is_relative_to(self._base_logs_dir):
-                rel_parts = resolved_path.relative_to(self._base_logs_dir).parts
-                exp_dir = (
-                    self._base_logs_dir / rel_parts[0]
-                    if len(rel_parts) > 1
-                    else resolved_path.parent
-                )
-            else:
-                exp_dir = resolved_path.parent
-
-        inferred_exp_name = exp_dir.name
-        inferred_model_name = (
-            "Not-Specified" if resolved_path.parent == exp_dir else resolved_path.parent.name
-        )
-
-        final_exp_name = experiment_name if experiment_name is not None else inferred_exp_name
-        final_model_name = model_name if model_name is not None else inferred_model_name
-        return exp_dir, final_exp_name, final_model_name
-
-    @staticmethod
-    def _normalize_run_id(raw_run: Any) -> str | None:
-        """Normalize a raw model_run cell value into a stripped str or None."""
-        if pd.isna(raw_run):
-            return None
-        if (
-            isinstance(raw_run, numbers.Real)
-            and not isinstance(raw_run, bool)
-            and float(raw_run).is_integer()
-        ):
-            return str(int(float(raw_run)))
-        text = str(raw_run).strip()
-        return text or None
-
-    @staticmethod
-    def _normalize_str_meta(raw_val: Any) -> str | None:
-        """Normalize a raw string metadata cell value into a stripped str or None."""
-        if pd.isna(raw_val):
-            return None
-        text = str(raw_val).strip()
-        return text or None
-
-    @staticmethod
-    def _build_parsed_metrics(
-        df: pd.DataFrame,
-        x_col: str,
-        metric_cols: list[str],
-        variables: list[str],
-        csv_path: Path,
-        experiment_dir: Path,
-        experiment_name: str,
-        dataset: str | None = None,
-        model_name: str | None = None,
-        model_run: int | str | None = None,
-    ) -> ParsedMetrics:
-        """Melt metric columns for a single run DataFrame into a ParsedMetrics container."""
-        parsed = ParsedMetrics(
-            x_col=x_col,
-            csv_path=csv_path,
-            experiment_dir=experiment_dir,
-            experiment_name=experiment_name,
-            dataset=dataset,
-            model_name=model_name,
-            model_run=model_run,
-        )
-
-        for var_name in variables:
-            matching_cols = [
-                c
-                for c in metric_cols
-                if c == var_name or ("/" in c and c.split("/", 1)[1] == var_name)
-            ]
-
-            melted = df.melt(
-                id_vars=[x_col],
-                value_vars=matching_cols,
-                var_name="split",
-                value_name="value",
-            ).dropna(subset=["value"])
-
-            if melted.empty:
-                continue
-
-            melted["split"] = melted["split"].astype(str).str.split("/").str[0]
-            parsed.add(var_name, melted)
-
-        return parsed
-
-    def _parse_file(
-        self,
-        csv_path: Path,
-        experiment_name: str | None = None,
-        model_name: str | None = None,
-    ) -> list[ParsedMetrics]:
-        """
-        Validate, reshape, and load raw CSV data into tidy ParsedMetrics containers.
-
-        Supports both single-run CSV logs and composite multi-experiment/model/run CSVs
-        containing `dataset`, `model_name`, and/or `model_run` metadata columns.
-
-        Args:
-            csv_path: Path to the target CSV metric log file.
-            experiment_name: Optional explicit experiment name override.
-            model_name: Optional explicit model name override.
-
-        Returns:
-            parsed_runs: List of tidy ParsedMetrics containers holding split-indexed metrics.
-        """
-        raw_df, resolved_path = self._load_csv(csv_path)
-        exp_dir, resolved_exp_name, resolved_model_name = self._resolve_location_metadata(
-            resolved_path,
-            experiment_name=experiment_name,
-            model_name=model_name,
-        )
-
-        present_meta_cols = [c for c in self.COMPOSITE_METADATA_COLS if c in raw_df.columns]
-        non_meta_cols = [c for c in raw_df.columns if c not in self.COMPOSITE_METADATA_COLS]
-        fallback_col = non_meta_cols[0] if non_meta_cols else str(raw_df.columns[0])
-
-        x_col = (
-            "epoch"
-            if "epoch" in raw_df.columns
-            else ("step" if "step" in raw_df.columns else fallback_col)
-        )
-
-        tracking_cols = {"epoch", "step", x_col, *self.COMPOSITE_METADATA_COLS}
-        metric_cols = [c for c in raw_df.columns if c not in tracking_cols]
-
-        variables: list[str] = []
-        for col in metric_cols:
-            clean_var = col.split("/", 1)[1] if "/" in col else col
-            if clean_var not in tracking_cols and clean_var not in variables:
-                variables.append(clean_var)
-
-        if not present_meta_cols:
-            return [
-                self._build_parsed_metrics(
-                    df=raw_df,
-                    x_col=x_col,
-                    metric_cols=metric_cols,
-                    variables=variables,
-                    csv_path=resolved_path,
-                    experiment_dir=exp_dir,
-                    experiment_name=resolved_exp_name,
-                    model_name=resolved_model_name,
-                )
-            ]
-
-        parsed_runs: list[ParsedMetrics] = []
-        for group_keys, group_df in raw_df.groupby(present_meta_cols, sort=False, dropna=False):
-            key_tuple = group_keys if isinstance(group_keys, tuple) else (group_keys,)
-            meta_map = dict(zip(present_meta_cols, key_tuple, strict=True))
-
-            dataset_val = self._normalize_str_meta(meta_map.get("dataset"))
-            model_val = self._normalize_str_meta(meta_map.get("model_name"))
-            run_val = self._normalize_run_id(meta_map.get("model_run"))
-
-            final_exp = (
-                experiment_name
-                if experiment_name is not None
-                else (dataset_val if dataset_val is not None else resolved_exp_name)
-            )
-            final_model = (
-                model_name
-                if model_name is not None
-                else (model_val if model_val is not None else resolved_model_name)
-            )
-
-            run_exp_dir = exp_dir
-            if dataset_val is not None:
-                candidate_dir = resolved_path.parent / dataset_val
-                if candidate_dir.is_dir():
-                    run_exp_dir = candidate_dir
-
-            parsed_runs.append(
-                self._build_parsed_metrics(
-                    df=group_df,
-                    x_col=x_col,
-                    metric_cols=metric_cols,
-                    variables=variables,
-                    csv_path=resolved_path,
-                    experiment_dir=run_exp_dir,
-                    experiment_name=re.sub(r'[\/:*?"<>|]', "_", final_exp),
-                    dataset=dataset_val,
-                    model_name=final_model,
-                    model_run=run_val,
-                )
-            )
-
-        return parsed_runs
-
-    def _resolve_and_validate_path(self, path: str | Path) -> Path:
-        """
-        Validate that a file exists and has a valid CSV extension.
-
-        Args:
-            path: Target file path to validate.
-
-        Returns:
-            target_path: Validated, absolute Path to the CSV file.
-
-        Raises:
-            ValueError: If the file does not have a .csv extension.
-            FileNotFoundError: If the CSV file does not exist on disk.
-        """
-        target_path = self._normalize_path(path)
-
-        if target_path.suffix.lower() != ".csv":
-            raise ValueError(f"File '{target_path}' is not a CSV file.")
-
-        if not target_path.is_file():
-            raise FileNotFoundError(f"CSV file '{target_path}' does not exist.")
-
-        return target_path
-
-    def _load_csv(self, path: str | Path) -> tuple[pd.DataFrame, Path]:
-        """
-        Load raw CSV log data into a pandas DataFrame.
-
-        Args:
-            path: File path of the CSV log to read.
-
-        Returns:
-            result: Tuple of (raw_df, resolved_path).
-
-        Raises:
-            ValueError: If the CSV file is completely empty.
-            FileNotFoundError: If the CSV file does not exist.
-        """
-        resolved_path = self._resolve_and_validate_path(path)
-        try:
-            raw_df = pd.read_csv(resolved_path)
-        except pd.errors.EmptyDataError:
-            raise ValueError(f"CSV file '{resolved_path}' is completely empty.") from None
-
-        if raw_df.empty:
-            warnings.warn(
-                f"CSV file '{resolved_path}' contains headers but no data rows.",
-                category=UserWarning,
-                stacklevel=2,
-            )
-
-        return raw_df, resolved_path

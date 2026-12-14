@@ -35,6 +35,162 @@ class RadarPlotter(Plotter):
         super().__init__()
         self.zero_baseline = zero_baseline
 
+    @staticmethod
+    def _build_closed_angles(num_metrics: int) -> list[float]:
+        """Return evenly spaced polar angles closed back to the starting angle."""
+        angles = np.linspace(0.0, 2.0 * np.pi, num_metrics, endpoint=False).tolist()
+        angles.append(angles[0])
+        return angles
+
+    def _render_individual_radars(
+        self,
+        targets: list[str],
+        comp_data: list[tuple[str, dict[str, float]]],
+        model_styles: list[tuple[str, str]],
+        r_bounds: tuple[float, float],
+        title_prefix: str,
+        suffix: str,
+        dest_dir: Path,
+        plt: Any,
+    ) -> Path:
+        """Render each model's test metrics in its own radar subplot arranged in a grid."""
+        n_plots = len(comp_data)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
+        angles = self._build_closed_angles(len(targets))
+
+        fig, axes = plt.subplots(
+            n_rows,
+            n_cols,
+            figsize=(4.8 * n_cols, 4.6 * n_rows),
+            subplot_kw={"projection": "polar"},
+            squeeze=False,
+        )
+        flat_axes = axes.flatten()
+
+        for idx, (run_label, model_metrics) in enumerate(comp_data):
+            ax = flat_axes[idx]
+            color, marker = model_styles[idx]
+            vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
+            vals.append(vals[0])
+
+            self._configure_polar_axis(ax, angles, targets, r_bounds, label_fontsize=8.5)
+            ax.plot(
+                angles,
+                vals,
+                color=color,
+                marker=marker,
+                markersize=4.5,
+                linewidth=1.8,
+            )
+            ax.fill(angles, vals, color=color, alpha=0.22)
+            ax.set_title(run_label, fontsize=11, fontweight="bold", pad=16)
+
+        for empty_idx in range(n_plots, len(flat_axes)):
+            flat_axes[empty_idx].set_visible(False)
+
+        fig.suptitle(
+            f"{title_prefix} Individual Radar Charts ({self.SPLIT_NAME.capitalize()})",
+            fontsize=13,
+            fontweight="bold",
+            y=1.02,
+        )
+
+        out_path = dest_dir / f"RadarChart_individual_{self.SPLIT_NAME}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
+    def _render_overlapped_radar(
+        self,
+        targets: list[str],
+        comp_data: list[tuple[str, dict[str, float]]],
+        model_styles: list[tuple[str, str]],
+        r_bounds: tuple[float, float],
+        title_prefix: str,
+        suffix: str,
+        dest_dir: Path,
+        plt: Any,
+    ) -> Path:
+        """Render all models overlapped on a single radar chart."""
+        angles = self._build_closed_angles(len(targets))
+        fig, ax = plt.subplots(figsize=(7.5, 6.8), subplot_kw={"projection": "polar"})
+
+        self._configure_polar_axis(ax, angles, targets, r_bounds, label_fontsize=9.5)
+
+        for idx, (run_label, model_metrics) in enumerate(comp_data):
+            color, marker = model_styles[idx]
+            vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
+            vals.append(vals[0])
+
+            ax.plot(
+                angles,
+                vals,
+                color=color,
+                marker=marker,
+                markersize=5.0,
+                linewidth=2.0,
+                label=run_label,
+            )
+            ax.fill(angles, vals, color=color, alpha=0.10)
+
+        ax.set_title(
+            f"{title_prefix} Overlapped Radar Chart ({self.SPLIT_NAME.capitalize()})",
+            fontsize=12,
+            fontweight="bold",
+            pad=20,
+        )
+        ax.legend(
+            title="Models",
+            bbox_to_anchor=(1.15, 1.05),
+            loc="upper left",
+            borderaxespad=0.0,
+            frameon=True,
+        )
+
+        out_path = dest_dir / f"RadarChart_overlapped_{self.SPLIT_NAME}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
+    def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
+        """Calculate dynamic zoom or zero-anchored radial axis bounds."""
+        if not values:
+            return 0.0, 1.0
+
+        min_v, max_v = min(values), max(values)
+        span = max_v - min_v
+
+        if self.zero_baseline or span == 0:
+            low = 0.0 if min_v >= 0 else min_v * 1.15
+            high = max(max_v * 1.1, 1.0) if max_v <= 1.0 else max_v * 1.15
+            return low, high
+
+        padding = max(span * 0.2, 0.02)
+        low = max(0.0, min_v - padding) if min_v >= 0 else min_v - padding
+        high = max_v + padding
+        return low, high
+
+    def _configure_polar_axis(
+        self,
+        ax: Any,
+        angles: list[float],
+        targets: list[str],
+        r_bounds: tuple[float, float],
+        label_fontsize: float = 9.0,
+    ) -> None:
+        """Apply consistent orientation, spoke labels, and radial bounds to a polar axis."""
+        ax.set_theta_offset(np.pi / 2)
+        ax.set_theta_direction(-1)
+        ax.set_xticks(angles[:-1])
+        ax.set_xticklabels([format_label(m) for m in targets], fontsize=label_fontsize)
+        ax.tick_params(axis="x", pad=8)
+        ax.set_ylim(r_bounds[0], r_bounds[1])
+        ax.set_rlabel_position(30)
+        ax.tick_params(axis="y", labelsize=7.5)
+        ax.grid(True, linestyle="--", alpha=0.55)
+
     def plot(
         self,
         metrics: ParsedMetrics | Sequence[ParsedMetrics],
@@ -130,159 +286,3 @@ class RadarPlotter(Plotter):
         ]
 
         return saved_plots
-
-    def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
-        """Calculate dynamic zoom or zero-anchored radial axis bounds."""
-        if not values:
-            return 0.0, 1.0
-
-        min_v, max_v = min(values), max(values)
-        span = max_v - min_v
-
-        if self.zero_baseline or span == 0:
-            low = 0.0 if min_v >= 0 else min_v * 1.15
-            high = max(max_v * 1.1, 1.0) if max_v <= 1.0 else max_v * 1.15
-            return low, high
-
-        padding = max(span * 0.2, 0.02)
-        low = max(0.0, min_v - padding) if min_v >= 0 else min_v - padding
-        high = max_v + padding
-        return low, high
-
-    def _configure_polar_axis(
-        self,
-        ax: Any,
-        angles: list[float],
-        targets: list[str],
-        r_bounds: tuple[float, float],
-        label_fontsize: float = 9.0,
-    ) -> None:
-        """Apply consistent orientation, spoke labels, and radial bounds to a polar axis."""
-        ax.set_theta_offset(np.pi / 2)
-        ax.set_theta_direction(-1)
-        ax.set_xticks(angles[:-1])
-        ax.set_xticklabels([format_label(m) for m in targets], fontsize=label_fontsize)
-        ax.tick_params(axis="x", pad=8)
-        ax.set_ylim(r_bounds[0], r_bounds[1])
-        ax.set_rlabel_position(30)
-        ax.tick_params(axis="y", labelsize=7.5)
-        ax.grid(True, linestyle="--", alpha=0.55)
-
-    @staticmethod
-    def _build_closed_angles(num_metrics: int) -> list[float]:
-        """Return evenly spaced polar angles closed back to the starting angle."""
-        angles = np.linspace(0.0, 2.0 * np.pi, num_metrics, endpoint=False).tolist()
-        angles.append(angles[0])
-        return angles
-
-    def _render_individual_radars(
-        self,
-        targets: list[str],
-        comp_data: list[tuple[str, dict[str, float]]],
-        model_styles: list[tuple[str, str]],
-        r_bounds: tuple[float, float],
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render each model's test metrics in its own radar subplot arranged in a grid."""
-        n_plots = len(comp_data)
-        n_cols, n_rows = calculate_grid_dims(n_plots)
-        angles = self._build_closed_angles(len(targets))
-
-        fig, axes = plt.subplots(
-            n_rows,
-            n_cols,
-            figsize=(4.8 * n_cols, 4.6 * n_rows),
-            subplot_kw={"projection": "polar"},
-            squeeze=False,
-        )
-        flat_axes = axes.flatten()
-
-        for idx, (run_label, model_metrics) in enumerate(comp_data):
-            ax = flat_axes[idx]
-            color, marker = model_styles[idx]
-            vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
-            vals.append(vals[0])
-
-            self._configure_polar_axis(ax, angles, targets, r_bounds, label_fontsize=8.5)
-            ax.plot(
-                angles,
-                vals,
-                color=color,
-                marker=marker,
-                markersize=4.5,
-                linewidth=1.8,
-            )
-            ax.fill(angles, vals, color=color, alpha=0.22)
-            ax.set_title(run_label, fontsize=11, fontweight="bold", pad=16)
-
-        for empty_idx in range(n_plots, len(flat_axes)):
-            flat_axes[empty_idx].set_visible(False)
-
-        fig.suptitle(
-            f"{title_prefix} -— Individual Radar Charts —- ({self.SPLIT_NAME.capitalize()})",
-            fontsize=13,
-            fontweight="bold",
-            y=1.02,
-        )
-
-        out_path = dest_dir / f"RadarChart_individual_{self.SPLIT_NAME}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def _render_overlapped_radar(
-        self,
-        targets: list[str],
-        comp_data: list[tuple[str, dict[str, float]]],
-        model_styles: list[tuple[str, str]],
-        r_bounds: tuple[float, float],
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render all models overlapped on a single radar chart."""
-        angles = self._build_closed_angles(len(targets))
-        fig, ax = plt.subplots(figsize=(7.5, 6.8), subplot_kw={"projection": "polar"})
-
-        self._configure_polar_axis(ax, angles, targets, r_bounds, label_fontsize=9.5)
-
-        for idx, (run_label, model_metrics) in enumerate(comp_data):
-            color, marker = model_styles[idx]
-            vals = [model_metrics.get(m, r_bounds[0]) for m in targets]
-            vals.append(vals[0])
-
-            ax.plot(
-                angles,
-                vals,
-                color=color,
-                marker=marker,
-                markersize=5.0,
-                linewidth=2.0,
-                label=run_label,
-            )
-            ax.fill(angles, vals, color=color, alpha=0.10)
-
-        ax.set_title(
-            f"{title_prefix} — Overlapped Radar Chart — ({self.SPLIT_NAME.capitalize()})",
-            fontsize=12,
-            fontweight="bold",
-            pad=20,
-        )
-        ax.legend(
-            title="Models",
-            bbox_to_anchor=(1.15, 1.05),
-            loc="upper left",
-            borderaxespad=0.0,
-            frameon=True,
-        )
-
-        out_path = dest_dir / f"RadarChart_overlapped_{self.SPLIT_NAME}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path

@@ -25,82 +25,6 @@ class ScatterPlotter(Plotter):
     Generates composite Train vs. Val scatter plots across models with y = x reference lines.
     """
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render Train vs. Val generalization scatter subplots across models for each target metric.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside categorized subfolders.
-
-        Returns:
-            saved_plots: List of file paths to saved scatter plot PNG files.
-
-        Raises:
-            ImportError: If matplotlib is not installed.
-            ValueError: If metrics validation fails or no valid data is found.
-        """
-        plt = self._init_plotting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-        targets = resolve_target_metrics(metrics_list, metric_names)
-
-        if not targets:
-            return []
-
-        metric_data = self._collect_generalization_data(metrics_list, targets)
-        if not metric_data:
-            return []
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        palette = self.colourblind_palette
-
-        comparison_metrics, single_run_metrics = self._partition_metrics(metric_data)
-        saved_plots: list[Path] = []
-
-        if comparison_metrics:
-            saved_plots.extend(
-                self._render_metric_group(
-                    metrics_to_plot=comparison_metrics,
-                    metric_data=metric_data,
-                    title_prefix="Comparison",
-                    file_stem="comparison",
-                    plots_dir=plots_dir,
-                    total_runs=len(metrics_list),
-                    palette=palette,
-                    plt=plt,
-                    is_comparison=True,
-                    create_subfolder=create_subfolder,
-                )
-            )
-
-        for run_idx, r_metrics in single_run_metrics.items():
-            run_label = metrics_list[run_idx].experiment_name or f"run_{run_idx}"
-            saved_plots.extend(
-                self._render_metric_group(
-                    metrics_to_plot=r_metrics,
-                    metric_data=metric_data,
-                    title_prefix=f"Experiment {run_label}",
-                    file_stem=run_label,
-                    plots_dir=plots_dir,
-                    total_runs=len(metrics_list),
-                    palette=palette,
-                    plt=plt,
-                    is_comparison=False,
-                    create_subfolder=create_subfolder,
-                )
-            )
-
-        return saved_plots
-
     @classmethod
     def _collect_generalization_data(
         cls,
@@ -357,5 +281,81 @@ class ScatterPlotter(Plotter):
             plt.savefig(out_path, dpi=300, bbox_inches="tight")
             plt.close(fig)
             saved_plots.append(out_path)
+
+        return saved_plots
+
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render Train vs. Val generalization scatter subplots across models for each target metric.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
+
+        Returns:
+            saved_plots: List of file paths to saved scatter plot PNG files.
+
+        Raises:
+            ImportError: If matplotlib is not installed.
+            ValueError: If metrics validation fails or no valid data is found.
+        """
+        plt = self._init_plotting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+        targets = resolve_target_metrics(metrics_list, metric_names)
+
+        if not targets:
+            return []
+
+        metric_data = self._collect_generalization_data(metrics_list, targets)
+        if not metric_data:
+            return []
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        palette = self.colourblind_palette
+
+        comparison_metrics, single_run_metrics = self._partition_metrics(metric_data)
+        saved_plots: list[Path] = []
+
+        if comparison_metrics:
+            saved_plots.extend(
+                self._render_metric_group(
+                    metrics_to_plot=comparison_metrics,
+                    metric_data=metric_data,
+                    title_prefix="Comparison",
+                    file_stem="comparison",
+                    plots_dir=plots_dir,
+                    total_runs=len(metrics_list),
+                    palette=palette,
+                    plt=plt,
+                    is_comparison=True,
+                    create_subfolder=create_subfolder,
+                )
+            )
+
+        for run_idx, r_metrics in single_run_metrics.items():
+            run_label = metrics_list[run_idx].experiment_name or f"run_{run_idx}"
+            saved_plots.extend(
+                self._render_metric_group(
+                    metrics_to_plot=r_metrics,
+                    metric_data=metric_data,
+                    title_prefix=f"Experiment {run_label}",
+                    file_stem=run_label,
+                    plots_dir=plots_dir,
+                    total_runs=len(metrics_list),
+                    palette=palette,
+                    plt=plt,
+                    is_comparison=False,
+                    create_subfolder=create_subfolder,
+                )
+            )
 
         return saved_plots

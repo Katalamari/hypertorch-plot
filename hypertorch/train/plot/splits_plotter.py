@@ -63,112 +63,6 @@ class SplitsPlotter(Plotter):
         self.score_groups: bool = score_groups
         self.dataset_splits: bool = dataset_splits
 
-    def _validate_requirements(
-        self,
-        metrics_list: list[ParsedMetrics],
-        metric_names: list[str] | None,
-    ) -> tuple[list[int], list[int]]:
-        """Validate required score-group and class-count keys across all runs."""
-        group_counts: list[int] = []
-        class_counts: list[int] = []
-        requested = set(metric_names) if metric_names is not None else None
-
-        for m in metrics_list:
-            if self.score_groups:
-                n_groups = self._detect_group_count(m)
-                group_counts.append(n_groups)
-                if requested is not None:
-                    req = {f"split_{k}_{g}" for g in range(n_groups) for k in ("pos", "neg")}
-                    if not req.issubset(requested):
-                        raise ValueError(
-                            "metric_names must include all required score-group "
-                            "(split_pos_*, split_neg_*) keys."
-                        )
-
-            if self.dataset_splits:
-                n_classes = self._detect_class_count(m)
-                class_counts.append(n_classes)
-                if requested is not None:
-                    req = {f"split_class_{c}" for c in range(n_classes)}
-                    if not req.issubset(requested):
-                        raise ValueError(
-                            "metric_names must include all required dataset-split "
-                            "(split_class_*) keys."
-                        )
-
-        return group_counts, class_counts
-
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save enabled split charts.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to validate against.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside a 'plots' subfolder.
-
-        Returns:
-            saved_plots: List of file paths to saved split PNG files.
-
-        Raises:
-            ValueError: If required split metrics are missing.
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        group_counts, class_counts = self._validate_requirements(metrics_list, metric_names)
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        saved_plots: list[Path] = []
-
-        if self.score_groups:
-            split_name, group_data = self._resolve_score_group_data(metrics_list, group_counts)
-            if group_data:
-                saved_plots.append(
-                    self._render_score_groups(
-                        data=group_data,
-                        split_name=split_name,
-                        title_prefix=title_prefix,
-                        suffix=suffix,
-                        dest_dir=dest_dir,
-                        plt=plt,
-                    )
-                )
-
-        if self.dataset_splits:
-            ds_data = self._collect_dataset_split_data(metrics_list, class_counts)
-            if ds_data:
-                saved_plots.append(
-                    self._render_dataset_splits(
-                        data=ds_data,
-                        title_prefix=title_prefix,
-                        suffix=suffix,
-                        dest_dir=dest_dir,
-                        plt=plt,
-                    )
-                )
-
-        return saved_plots
-
     @classmethod
     def _detect_group_count(cls, parsed: ParsedMetrics) -> int:
         """Detect and validate the number of score groups logged in ParsedMetrics."""
@@ -486,3 +380,109 @@ class SplitsPlotter(Plotter):
         plt.savefig(out_path, dpi=300, bbox_inches="tight")
         plt.close(fig)
         return out_path
+
+    def _validate_requirements(
+        self,
+        metrics_list: list[ParsedMetrics],
+        metric_names: list[str] | None,
+    ) -> tuple[list[int], list[int]]:
+        """Validate required score-group and class-count keys across all runs."""
+        group_counts: list[int] = []
+        class_counts: list[int] = []
+        requested = set(metric_names) if metric_names is not None else None
+
+        for m in metrics_list:
+            if self.score_groups:
+                n_groups = self._detect_group_count(m)
+                group_counts.append(n_groups)
+                if requested is not None:
+                    req = {f"split_{k}_{g}" for g in range(n_groups) for k in ("pos", "neg")}
+                    if not req.issubset(requested):
+                        raise ValueError(
+                            "metric_names must include all required score-group "
+                            "(split_pos_*, split_neg_*) keys."
+                        )
+
+            if self.dataset_splits:
+                n_classes = self._detect_class_count(m)
+                class_counts.append(n_classes)
+                if requested is not None:
+                    req = {f"split_class_{c}" for c in range(n_classes)}
+                    if not req.issubset(requested):
+                        raise ValueError(
+                            "metric_names must include all required dataset-split "
+                            "(split_class_*) keys."
+                        )
+
+        return group_counts, class_counts
+
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save enabled split charts.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to validate against.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside a 'plots' subfolder.
+
+        Returns:
+            saved_plots: List of file paths to saved split PNG files.
+
+        Raises:
+            ValueError: If required split metrics are missing.
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        group_counts, class_counts = self._validate_requirements(metrics_list, metric_names)
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        first_run_name = metrics_list[0].experiment_name or "0"
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        saved_plots: list[Path] = []
+
+        if self.score_groups:
+            split_name, group_data = self._resolve_score_group_data(metrics_list, group_counts)
+            if group_data:
+                saved_plots.append(
+                    self._render_score_groups(
+                        data=group_data,
+                        split_name=split_name,
+                        title_prefix=title_prefix,
+                        suffix=suffix,
+                        dest_dir=dest_dir,
+                        plt=plt,
+                    )
+                )
+
+        if self.dataset_splits:
+            ds_data = self._collect_dataset_split_data(metrics_list, class_counts)
+            if ds_data:
+                saved_plots.append(
+                    self._render_dataset_splits(
+                        data=ds_data,
+                        title_prefix=title_prefix,
+                        suffix=suffix,
+                        dest_dir=dest_dir,
+                        plt=plt,
+                    )
+                )
+
+        return saved_plots

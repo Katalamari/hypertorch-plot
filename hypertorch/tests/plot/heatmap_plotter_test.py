@@ -234,7 +234,6 @@ def test_plot_multi_model_cross_dataset_grid_with_missing_cell_and_hidden_axis(
             model_run="0",
             scores={"auc": 0.90, "accuracy": 0.86, "loss": 0.25},
         ),
-        # (hgnnp, citeseer) intentionally omitted to exercise missing-cell "—" annotation
     ]
     plotter = HeatmapPlotter(normalize_columns=True, show_std=True)
 
@@ -321,7 +320,6 @@ def test_plot_metric_heatmap_annotations_and_text_contrast() -> None:
         ("gcn", "cora"): [0.80, 0.84],
         ("hgnnp", "cora"): [0.92],
         ("gcn", "citeseer"): [0.70],
-        # ("hgnnp", "citeseer") missing -> "—"
     }
 
     plotter._plot_metric_heatmap(
@@ -335,7 +333,7 @@ def test_plot_metric_heatmap_annotations_and_text_contrast() -> None:
     )
 
     texts = {t.get_text(): t.get_color() for t in ax.texts}
-    assert "—" in texts
+    assert texts["|"] == "#666666"
     assert any("±" in label for label in texts)
     assert "white" in texts.values()
     assert "#111111" in texts.values()

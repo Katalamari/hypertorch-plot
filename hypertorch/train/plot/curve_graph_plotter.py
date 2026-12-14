@@ -28,9 +28,11 @@ CalibrationRunEntry = tuple[str, np.ndarray, np.ndarray, np.ndarray | None, floa
 
 
 class CurveGraphPlotter(Plotter):
+    CONFUSION_KEYS: tuple[str, ...] = ("tp", "fp", "tn", "fn")
     THRESHOLD_PATTERN: re.Pattern[str] = re.compile(r"^(tp|fp|tn|fn)_t(\d+)$")
     MULTICLASS_THRESHOLD_PATTERN: re.Pattern[str] = re.compile(r"^(tp|fp|tn|fn)_c(\d+)_t(\d+)$")
     CALIBRATION_PATTERN: re.Pattern[str] = re.compile(r"^cal_(conf|acc)_(\d+)$")
+    DET_TICK_PROBS: tuple[float, ...] = (0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99)
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
 
@@ -46,16 +48,7 @@ class CurveGraphPlotter(Plotter):
     ) -> None:
         """
         Renders evaluation curves from logged metrics.
-        Currently supports ROC, TOC, DET, Precision-Recall, Calibration, Cumulative, and Residuals.
-
-        Args:
-            roc: Enable Receiver Operating Characteristic (ROC) curve.
-            toc: Enable Total Operating Characteristic (TOC) curve.
-            det: Enable Detection Error Tradeoff (DET) curve.
-            pr: Enable Precision-Recall (PR) curve.
-            calibration: Enable Calibration Curve (Reliability Diagram).
-            cumulative: Enable Cumulative Distribution (ECDF / KS) curve.
-            residuals: Enable Binned Calibration Residuals plot.
+        Supports ROC, TOC, DET, Precision-Recall, Calibration, Cumulative, and Residuals.
         """
         if not any((roc, toc, det, pr, calibration, cumulative, residuals)):
             raise ValueError(
@@ -63,191 +56,26 @@ class CurveGraphPlotter(Plotter):
                 "(roc, toc, det, pr, calibration, cumulative, residuals) must be enabled."
             )
 
-        self.roc: bool = roc
-        self.toc: bool = toc
-        self.det: bool = det
-        self.pr: bool = pr
-        self.calibration: bool = calibration
-        self.cumulative: bool = cumulative
-        self.residuals: bool = residuals
+        self.roc = roc
+        self.toc = toc
+        self.det = det
+        self.pr = pr
+        self.calibration = calibration
+        self.cumulative = cumulative
+        self.residuals = residuals
 
     @property
     def _needs_threshold_metrics(self) -> bool:
-        """Return True if any threshold-based curve (ROC, TOC, DET, PR, Cumulative) is enabled."""
         return any((self.roc, self.toc, self.det, self.pr, self.cumulative))
 
     @property
     def _needs_calibration_metrics(self) -> bool:
-        """Return True if any calibration-based curve (Calibration, Residuals) is enabled."""
         return any((self.calibration, self.residuals))
 
-    def _validate_curve_requirements(
-        self,
-        metrics_list: Sequence[ParsedMetrics],
-        metric_names: list[str] | None,
-    ) -> tuple[list[tuple[int | None, int]], list[int]]:
-        """Validate required threshold and calibration keys across all runs."""
-        threshold_schemas: list[tuple[int | None, int]] = []
-        calibration_bins: list[int] = []
-        requested = set(metric_names) if metric_names is not None else None
-
-        for m in metrics_list:
-            if self._needs_threshold_metrics:
-                n_classes, n_thresh = self._detect_threshold_schema(m)
-                threshold_schemas.append((n_classes, n_thresh))
-                if requested is not None:
-                    if n_classes is None:
-                        req = {
-                            f"{k}_t{i}" for i in range(n_thresh) for k in ("tp", "fp", "tn", "fn")
-                        }
-                        if not req.issubset(requested):
-                            raise ValueError(
-                                "metric_names must include all required thresholded "
-                                "(tp_t*, fp_t*, tn_t*, fn_t*) keys."
-                            )
-                    else:
-                        req = {
-                            f"{k}_c{c}_t{i}"
-                            for c in range(n_classes)
-                            for i in range(n_thresh)
-                            for k in ("tp", "fp", "tn", "fn")
-                        }
-                        if not req.issubset(requested):
-                            raise ValueError(
-                                "metric_names must include all required multiclass thresholded "
-                                "(tp_c*_t*, fp_c*_t*, tn_c*_t*, fn_c*_t*) keys."
-                            )
-
-            if self._needs_calibration_metrics:
-                n_bins = self._detect_calibration_bins(m)
-                calibration_bins.append(n_bins)
-                if requested is not None:
-                    req = {f"cal_{k}_{b}" for b in range(n_bins) for k in ("conf", "acc")}
-                    if not req.issubset(requested):
-                        raise ValueError(
-                            "metric_names must include all required calibration "
-                            "(cal_conf_*, cal_acc_*) keys."
-                        )
-
-        if threshold_schemas:
-            unique_class_counts = {n_cls for n_cls, _ in threshold_schemas}
-            if len(unique_class_counts) > 1:
-                raise ValueError(
-                    "All ParsedMetrics runs must share the same classification mode and "
-                    "number of classes for threshold curves."
-                )
-            n_classes = threshold_schemas[0][0]
-
-        return threshold_schemas, calibration_bins
-
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save enabled evaluation curves for test splits.
-        Fallback on latest val otherwise.
-        """
-        plt = self._init_plotting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        threshold_schemas, calibration_bins = self._validate_curve_requirements(
-            metrics_list, metric_names
-        )
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        saved_plots: list[Path] = []
-
-        if self._needs_threshold_metrics:
-            thresh_split, thresh_panels = self._resolve_threshold_data(
-                metrics_list, threshold_schemas
-            )
-            if thresh_panels:
-                threshold_specs: tuple[
-                    tuple[bool, Callable[[Any, list[ThresholdRunEntry]], None], str, str],
-                    ...,
-                ] = (
-                    (self.roc, self._draw_roc_ax, "ROC Curve", "ROC"),
-                    (self.pr, self._draw_pr_ax, "Precision-Recall Curve", "PR"),
-                    (self.det, self._draw_det_ax, "DET Curve", "DET"),
-                    (self.toc, self._draw_toc_ax, "TOC Curve", "TOC"),
-                    (
-                        self.cumulative,
-                        self._draw_cumulative_ax,
-                        "Cumulative Distribution / KS",
-                        "Cumulative",
-                    ),
-                )
-                for enabled, draw_fn, curve_title, filename_tag in threshold_specs:
-                    if enabled:
-                        saved_plots.append(
-                            self._render_threshold_figure(
-                                panels=thresh_panels,
-                                draw_fn=draw_fn,
-                                curve_title=curve_title,
-                                filename_tag=filename_tag,
-                                split_name=thresh_split,
-                                title_prefix=title_prefix,
-                                suffix=suffix,
-                                dest_dir=dest_dir,
-                                plt=plt,
-                            )
-                        )
-
-        if self._needs_calibration_metrics:
-            cal_split, cal_data = self._resolve_calibration_data(metrics_list, calibration_bins)
-            if cal_data:
-                calibration_renderers = (
-                    (self.calibration, self._render_calibration),
-                    (self.residuals, self._render_residuals),
-                )
-                saved_plots.extend(
-                    render_fn(cal_data, cal_split, title_prefix, suffix, dest_dir, plt)
-                    for enabled, render_fn in calibration_renderers
-                    if enabled
-                )
-
-        return saved_plots
-
-    @classmethod
-    def _resolve_threshold_data(
-        cls,
-        metrics_list: Sequence[ParsedMetrics],
-        threshold_schemas: Sequence[tuple[int | None, int]],
-    ) -> tuple[str, list[ThresholdPanel]]:
-        """Collect threshold panels from the primary (test) split, falling back to val."""
-        return resolve_split_with_fallback(
-            lambda split: cls._collect_threshold_data(metrics_list, threshold_schemas, split),
-            cls.PRIMARY_SPLIT,
-            cls.FALLBACK_SPLIT,
-        )
-
-    @classmethod
-    def _resolve_calibration_data(
-        cls,
-        metrics_list: Sequence[ParsedMetrics],
-        calibration_bins: Sequence[int],
-    ) -> tuple[str, list[CalibrationRunEntry]]:
-        """Collect calibration metrics from the primary (test) split, falling back to val."""
-        return resolve_split_with_fallback(
-            lambda split: cls._collect_calibration_data(metrics_list, calibration_bins, split),
-            cls.PRIMARY_SPLIT,
-            cls.FALLBACK_SPLIT,
-        )
+    @staticmethod
+    def _require_keys(requested: set[str] | None, required: set[str], desc: str) -> None:
+        if requested is not None and not required.issubset(requested):
+            raise ValueError(f"metric_names must include all required {desc} keys.")
 
     @classmethod
     def _detect_threshold_count(cls, parsed: ParsedMetrics) -> int:
@@ -277,7 +105,7 @@ class CurveGraphPlotter(Plotter):
                 f"{k}_c{c}_t{t}"
                 for c in range(n_classes)
                 for t in range(n_thresh)
-                for k in ("tp", "fp", "tn", "fn")
+                for k in cls.CONFUSION_KEYS
             }
             if n_classes >= 2 and n_thresh >= 2 and expected.issubset(names):
                 return n_classes, n_thresh
@@ -309,43 +137,34 @@ class CurveGraphPlotter(Plotter):
         threshold_schemas: Sequence[tuple[int | None, int]],
         split_name: str,
     ) -> list[ThresholdPanel]:
-        """
-        Extract thresholded TP/FP/TN/FN arrays per panel for each run containing the split.
-
-        Binary schemas yield a single `(None, entries)` panel; multiclass schemas yield one
-        `(class_title, entries)` OvR panel per class.
-        """
+        """Extract thresholded TP/FP/TN/FN arrays per panel (binary or multiclass OvR)."""
         if not metrics_list:
             return []
 
         n_classes = threshold_schemas[0][0]
-        if n_classes is None:
+        class_specs: list[tuple[int | None, str | None]] = (
+            [(None, None)]
+            if n_classes is None
+            else [(c_idx, f"Class {c_idx}") for c_idx in range(n_classes)]
+        )
+
+        panels: list[ThresholdPanel] = []
+        for class_idx, title in class_specs:
             entries: list[ThresholdRunEntry] = []
             for idx, (m, (_, n_thresh)) in enumerate(
                 zip(metrics_list, threshold_schemas, strict=True)
             ):
-                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx=None)
+                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx)
                 if arrays is not None:
                     entries.append((resolve_run_label(m, idx), arrays))
-            return [(None, entries)] if entries else []
-
-        panels: list[ThresholdPanel] = []
-        for c_idx in range(n_classes):
-            class_entries: list[ThresholdRunEntry] = []
-            for idx, (m, (_, n_thresh)) in enumerate(
-                zip(metrics_list, threshold_schemas, strict=True)
-            ):
-                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx=c_idx)
-                if arrays is not None:
-                    class_entries.append((resolve_run_label(m, idx), arrays))
-            if class_entries:
-                title = f"Class {c_idx}"
-                panels.append((title, class_entries))
+            if entries:
+                panels.append((title, entries))
 
         return panels
 
-    @staticmethod
+    @classmethod
     def _fetch_threshold_arrays(
+        cls,
         parsed: ParsedMetrics,
         n_thresh: int,
         split_name: str,
@@ -354,7 +173,7 @@ class CurveGraphPlotter(Plotter):
         """Fetch TP/FP/TN/FN vectors for a binary run or a single OvR class."""
         arrays: dict[str, np.ndarray] = {}
         suffix = f"_c{class_idx}_t" if class_idx is not None else "_t"
-        for k in ("tp", "fp", "tn", "fn"):
+        for k in cls.CONFUSION_KEYS:
             vec = fetch_split_vector(
                 parsed, [f"{k}{suffix}{i}" for i in range(n_thresh)], split_name
             )
@@ -377,18 +196,103 @@ class CurveGraphPlotter(Plotter):
             accs = fetch_split_vector(m, [f"cal_acc_{b}" for b in range(n_bins)], split_name)
             if confs is None or accs is None:
                 continue
-
             counts = fetch_split_vector(m, [f"cal_count_{b}" for b in range(n_bins)], split_name)
             ece = fetch_last_split_value(m, "ece", split_name)
-            label = resolve_run_label(m, idx)
-            collected.append((label, confs, accs, counts, ece))
-
+            collected.append((resolve_run_label(m, idx), confs, accs, counts, ece))
         return collected
+
+    def _run_style(self, idx: int) -> tuple[str, str]:
+        return (
+            self.colourblind_palette[idx % len(self.colourblind_palette)],
+            self.marker_succession[idx % len(self.marker_succession)],
+        )
+
+    @staticmethod
+    def _safe_div(num: np.ndarray, den: np.ndarray, default: float = 0.0) -> np.ndarray:
+        return np.divide(num, den, out=np.full_like(num, default, dtype=float), where=den != 0)
 
     @staticmethod
     def _trapezoid_area(y: np.ndarray, x: np.ndarray) -> float:
         """Compute area under curve via the trapezoidal rule (NumPy 1.x & 2.x safe)."""
         return float(np.sum(0.5 * (y[1:] + y[:-1]) * (x[1:] - x[:-1])))
+
+    @staticmethod
+    def _ece_label(run_label: str, ece: float | None) -> str:
+        return f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
+
+    @staticmethod
+    def _style_ax(
+        ax: Any,
+        xlabel: str,
+        ylabel: str,
+        *,
+        xlim: tuple[float, float] | None = (0.0, 1.0),
+        ylim: tuple[float, float] | None = (0.0, 1.02),
+        legend_loc: str | None = None,
+    ) -> None:
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+        if ylim is not None:
+            ax.set_ylim(*ylim)
+        if xlabel:
+            ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        if legend_loc is not None:
+            ax.legend(loc=legend_loc, framealpha=0.85)
+
+    @staticmethod
+    def _save_figure(
+        fig: Any, dest_dir: Path, tag: str, split_name: str, suffix: str, plt: Any
+    ) -> Path:
+        out_path = dest_dir / f"CurveGraph_{tag}_{split_name}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
+    def _validate_curve_requirements(
+        self,
+        metrics_list: Sequence[ParsedMetrics],
+        metric_names: list[str] | None,
+    ) -> tuple[list[tuple[int | None, int]], list[int]]:
+        """Validate required threshold and calibration keys across all runs."""
+        threshold_schemas: list[tuple[int | None, int]] = []
+        calibration_bins: list[int] = []
+        requested = set(metric_names) if metric_names is not None else None
+
+        for m in metrics_list:
+            if self._needs_threshold_metrics:
+                n_classes, n_thresh = self._detect_threshold_schema(m)
+                threshold_schemas.append((n_classes, n_thresh))
+                if n_classes is None:
+                    req = {f"{k}_t{i}" for i in range(n_thresh) for k in self.CONFUSION_KEYS}
+                    self._require_keys(requested, req, "thresholded (tp_t*, fp_t*, tn_t*, fn_t*)")
+                else:
+                    req = {
+                        f"{k}_c{c}_t{i}"
+                        for c in range(n_classes)
+                        for i in range(n_thresh)
+                        for k in self.CONFUSION_KEYS
+                    }
+                    self._require_keys(
+                        requested,
+                        req,
+                        "multiclass thresholded (tp_c*_t*, fp_c*_t*, tn_c*_t*, fn_c*_t*)",
+                    )
+
+            if self._needs_calibration_metrics:
+                n_bins = self._detect_calibration_bins(m)
+                calibration_bins.append(n_bins)
+                req = {f"cal_{k}_{b}" for b in range(n_bins) for k in ("conf", "acc")}
+                self._require_keys(requested, req, "calibration (cal_conf_*, cal_acc_*)")
+
+        if threshold_schemas and len({n_cls for n_cls, _ in threshold_schemas}) > 1:
+            raise ValueError(
+                "All ParsedMetrics runs must share the same classification mode and "
+                "number of classes for threshold curves."
+            )
+
+        return threshold_schemas, calibration_bins
 
     def _render_threshold_figure(
         self,
@@ -403,63 +307,40 @@ class CurveGraphPlotter(Plotter):
         plt: Any,
     ) -> Path:
         """Render a single binary panel or a multiclass OvR grid into one image file."""
-        is_binary = len(panels) == 1 and panels[0][0] is None
-
-        if is_binary:
+        heading = f"{title_prefix} {curve_title} ({split_name.capitalize()})"
+        if len(panels) == 1 and panels[0][0] is None:
             fig, ax = plt.subplots(figsize=(8.0, 5.5))
             draw_fn(ax, panels[0][1])
-            ax.set_title(
-                f"{title_prefix} {curve_title} ({split_name.capitalize()})",
-                fontsize=12,
-                pad=10,
-            )
+            ax.set_title(heading, fontsize=12, pad=10)
         else:
             n_plots = len(panels)
             n_cols, n_rows = calculate_grid_dims(n_plots)
             fig, axes = plt.subplots(
-                n_rows,
-                n_cols,
-                figsize=(6.4 * n_cols, 5.0 * n_rows),
-                squeeze=False,
+                n_rows, n_cols, figsize=(6.4 * n_cols, 5.0 * n_rows), squeeze=False
             )
             flat_axes = axes.flatten()
-
             for idx, (class_title, run_entries) in enumerate(panels):
-                ax = flat_axes[idx]
-                draw_fn(ax, run_entries)
-                ax.set_title(class_title or f"Class {idx}", fontsize=11, fontweight="bold", pad=8)
-
+                draw_fn(flat_axes[idx], run_entries)
+                flat_axes[idx].set_title(
+                    class_title or f"Class {idx}", fontsize=11, fontweight="bold", pad=8
+                )
             for empty_idx in range(n_plots, len(flat_axes)):
                 flat_axes[empty_idx].set_visible(False)
+            fig.suptitle(heading, fontsize=13, fontweight="bold", y=1.01)
 
-            fig.suptitle(
-                f"{title_prefix} — {curve_title} ({split_name.capitalize()})",
-                fontsize=13,
-                fontweight="bold",
-                y=1.01,
-            )
-
-        out_path = dest_dir / f"CurveGraph_{filename_tag}_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
+        return self._save_figure(fig, dest_dir, filename_tag, split_name, suffix, plt)
 
     def _draw_cumulative_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
         """Draw the Cumulative Distribution (ECDF / KS) curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
             tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
             thresholds = np.linspace(0.0, 1.0, len(tp))
-
-            neg_cdf = np.divide(tn, fp + tn, out=np.zeros_like(tn), where=(fp + tn) != 0)
-            pos_cdf = np.divide(fn, tp + fn, out=np.zeros_like(fn), where=(tp + fn) != 0)
+            neg_cdf = self._safe_div(tn, fp + tn)
+            pos_cdf = self._safe_div(fn, tp + fn)
 
             ks_diffs = np.abs(neg_cdf - pos_cdf)
             ks_idx = int(np.argmax(ks_diffs))
-            ks_val = float(ks_diffs[ks_idx])
-
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            color, marker = self._run_style(idx)
 
             ax.plot(
                 thresholds,
@@ -469,7 +350,7 @@ class CurveGraphPlotter(Plotter):
                 marker=marker,
                 markersize=3.5,
                 linewidth=1.6,
-                label=f"{run_label} — Negative",
+                label=f"{run_label} Negative",
             )
             ax.plot(
                 thresholds,
@@ -479,7 +360,7 @@ class CurveGraphPlotter(Plotter):
                 marker=marker,
                 markersize=3.5,
                 linewidth=1.8,
-                label=f"{run_label} — Positive (KS = {ks_val:.4f})",
+                label=f"{run_label} Positive (KS = {float(ks_diffs[ks_idx]):.4f})",
             )
             ax.vlines(
                 x=float(thresholds[ks_idx]),
@@ -491,91 +372,61 @@ class CurveGraphPlotter(Plotter):
                 alpha=0.85,
             )
 
-        ax.set_xlim(0.0, 1.0)
-        ax.set_ylim(0.0, 1.02)
-        ax.set_xlabel("Score Threshold")
-        ax.set_ylabel("Cumulative Proportion")
-        ax.legend(loc="lower right", framealpha=0.85)
+        self._style_ax(ax, "Score Threshold", "Cumulative Proportion", legend_loc="lower right")
 
     def _draw_roc_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
         """Draw the ROC curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
-            tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
-            fpr = np.divide(fp, fp + tn, out=np.zeros_like(fp), where=(fp + tn) != 0)
-            tpr = np.divide(tp, tp + fn, out=np.zeros_like(tp), where=(tp + fn) != 0)
-
-            order = np.argsort(fpr)
-            fpr_sorted, tpr_sorted = fpr[order], tpr[order]
-            auc_val = self._trapezoid_area(tpr_sorted, fpr_sorted)
-
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            fpr = self._safe_div(arr["fp"], arr["fp"] + arr["tn"])
+            tpr = self._safe_div(arr["tp"], arr["tp"] + arr["fn"])
+            order = np.lexsort((tpr, fpr))
+            fpr_s, tpr_s = fpr[order], tpr[order]
+            color, marker = self._run_style(idx)
             ax.plot(
-                fpr_sorted,
-                tpr_sorted,
+                fpr_s,
+                tpr_s,
                 color=color,
                 marker=marker,
                 markersize=4.0,
                 linewidth=1.8,
-                label=f"{run_label} (AUC = {auc_val:.4f})",
+                label=f"{run_label} (AUC = {self._trapezoid_area(tpr_s, fpr_s):.4f})",
             )
 
-        ax.plot(
-            [0.0, 1.0], [0.0, 1.0], linestyle="--", color="#666666", linewidth=1.2, label="Random"
+        ax.plot([0.0, 1.0], [0.0, 1.0], "--", color="#666666", linewidth=1.2, label="Random")
+        self._style_ax(
+            ax, "False Positive Rate (FPR)", "True Positive Rate (TPR)", legend_loc="lower right"
         )
-        ax.set_xlim(0.0, 1.0)
-        ax.set_ylim(0.0, 1.02)
-        ax.set_xlabel("False Positive Rate (FPR)")
-        ax.set_ylabel("True Positive Rate (TPR)")
-        ax.legend(loc="lower right", framealpha=0.85)
 
     def _draw_pr_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
         """Draw the Precision-Recall curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
-            tp, fp, fn = arr["tp"], arr["fp"], arr["fn"]
-            recall = np.divide(tp, tp + fn, out=np.zeros_like(tp), where=(tp + fn) != 0)
-            precision = np.divide(tp, tp + fp, out=np.ones_like(tp), where=(tp + fp) != 0)
-
-            order = np.argsort(recall)
-            rec_sorted, prec_sorted = recall[order], precision[order]
-            ap_val = self._trapezoid_area(prec_sorted, rec_sorted)
-
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            recall = self._safe_div(arr["tp"], arr["tp"] + arr["fn"])
+            precision = self._safe_div(arr["tp"], arr["tp"] + arr["fp"], default=1.0)
+            order = np.lexsort((-precision, recall))
+            rec_s, prec_s = recall[order], precision[order]
+            color, marker = self._run_style(idx)
             ax.plot(
-                rec_sorted,
-                prec_sorted,
+                rec_s,
+                prec_s,
                 color=color,
                 marker=marker,
                 markersize=4.0,
                 linewidth=1.8,
-                label=f"{run_label} (AP = {ap_val:.4f})",
+                label=f"{run_label} (AP = {self._trapezoid_area(prec_s, rec_s):.4f})",
             )
 
-        ax.set_xlim(0.0, 1.0)
-        ax.set_ylim(0.0, 1.02)
-        ax.set_xlabel("Recall")
-        ax.set_ylabel("Precision")
-        ax.legend(loc="lower left", framealpha=0.85)
+        self._style_ax(ax, "Recall", "Precision", legend_loc="lower left")
 
     def _draw_det_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
         """Draw the Detection Error Tradeoff (DET) curve on normal-deviate axes."""
         norm = NormalDist()
-
         for idx, (run_label, arr) in enumerate(data):
-            tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
-            fpr = np.divide(fp, fp + tn, out=np.zeros_like(fp), where=(fp + tn) != 0)
-            fnr = np.divide(fn, tp + fn, out=np.zeros_like(fn), where=(tp + fn) != 0)
-
-            fpr_clipped = np.clip(fpr, 1e-4, 1.0 - 1e-4)
-            fnr_clipped = np.clip(fnr, 1e-4, 1.0 - 1e-4)
-
-            x_det = np.array([norm.inv_cdf(float(v)) for v in fpr_clipped])
-            y_det = np.array([norm.inv_cdf(float(v)) for v in fnr_clipped])
-
+            fpr = np.clip(self._safe_div(arr["fp"], arr["fp"] + arr["tn"]), 1e-4, 1.0 - 1e-4)
+            fnr = np.clip(self._safe_div(arr["fn"], arr["tp"] + arr["fn"]), 1e-4, 1.0 - 1e-4)
+            x_det = np.array([norm.inv_cdf(float(v)) for v in fpr])
+            y_det = np.array([norm.inv_cdf(float(v)) for v in fnr])
             order = np.argsort(x_det)
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            color, marker = self._run_style(idx)
             ax.plot(
                 x_det[order],
                 y_det[order],
@@ -586,17 +437,20 @@ class CurveGraphPlotter(Plotter):
                 label=run_label,
             )
 
-        tick_probs = [0.001, 0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99]
-        tick_locs = [norm.inv_cdf(p) for p in tick_probs]
-        tick_labels = [f"{p * 100:g}%" for p in tick_probs]
-
+        tick_locs = [norm.inv_cdf(p) for p in self.DET_TICK_PROBS]
+        tick_labels = [f"{p * 100:g}%" for p in self.DET_TICK_PROBS]
         ax.set_xticks(tick_locs)
         ax.set_xticklabels(tick_labels)
         ax.set_yticks(tick_locs)
         ax.set_yticklabels(tick_labels)
-        ax.set_xlabel("False Positive Rate (FPR)")
-        ax.set_ylabel("False Negative Rate (FNR)")
-        ax.legend(loc="upper right", framealpha=0.85)
+        self._style_ax(
+            ax,
+            "False Positive Rate (FPR)",
+            "False Negative Rate (FNR)",
+            xlim=None,
+            ylim=None,
+            legend_loc="upper right",
+        )
 
     def _draw_toc_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
         """Draw the Total Operating Characteristic (TOC) curve onto an axis."""
@@ -605,39 +459,18 @@ class CurveGraphPlotter(Plotter):
         negatives = float((ref_arr["fp"] + ref_arr["tn"])[0])
         total = positives + negatives
 
-        # TOC parallelogram bounds and uniform baseline
-        ax.plot(
-            [0.0, positives, total],
-            [0.0, positives, positives],
-            linestyle=":",
-            color="#444444",
-            linewidth=1.2,
-            label="Maximum",
-        )
-        ax.plot(
-            [0.0, negatives, total],
-            [0.0, 0.0, positives],
-            linestyle=":",
-            color="#888888",
-            linewidth=1.2,
-            label="Minimum",
-        )
-        ax.plot(
-            [0.0, total],
-            [0.0, positives],
-            linestyle="--",
-            color="#666666",
-            linewidth=1.2,
-            label="Uniform",
-        )
+        for xs, ys, ls, col, lbl in (
+            ([0.0, positives, total], [0.0, positives, positives], ":", "#444444", "Maximum"),
+            ([0.0, negatives, total], [0.0, 0.0, positives], ":", "#888888", "Minimum"),
+            ([0.0, total], [0.0, positives], "--", "#666666", "Uniform"),
+        ):
+            ax.plot(xs, ys, linestyle=ls, color=col, linewidth=1.2, label=lbl)
 
         for idx, (run_label, arr) in enumerate(data):
             hits = arr["tp"]
             hits_plus_fa = arr["tp"] + arr["fp"]
-
             order = np.argsort(hits_plus_fa)
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            color, marker = self._run_style(idx)
             ax.plot(
                 hits_plus_fa[order],
                 hits[order],
@@ -648,11 +481,14 @@ class CurveGraphPlotter(Plotter):
                 label=run_label,
             )
 
-        ax.set_xlim(0.0, max(total, 1.0))
-        ax.set_ylim(0.0, max(positives * 1.05, 1.0))
-        ax.set_xlabel("Hits + False Alarms (TP + FP)")
-        ax.set_ylabel("Hits (TP)")
-        ax.legend(loc="lower right", framealpha=0.85)
+        self._style_ax(
+            ax,
+            "Hits + False Alarms (TP + FP)",
+            "Hits (TP)",
+            xlim=(0.0, max(total, 1.0)),
+            ylim=(0.0, max(positives * 1.05, 1.0)),
+            legend_loc="lower right",
+        )
 
     def _render_calibration(
         self,
@@ -665,11 +501,10 @@ class CurveGraphPlotter(Plotter):
     ) -> Path:
         """Render and save the Calibration Curve (Reliability Diagram)."""
         fig, ax = plt.subplots(figsize=(8.0, 5.5))
-
         ax.plot(
             [0.0, 1.0],
             [0.0, 1.0],
-            linestyle="--",
+            "--",
             color="#666666",
             linewidth=1.2,
             label="Perfectly Calibrated",
@@ -677,9 +512,7 @@ class CurveGraphPlotter(Plotter):
 
         for idx, (run_label, confs, accs, _, ece) in enumerate(data):
             order = np.argsort(confs)
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
-            legend_label = f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
+            color, marker = self._run_style(idx)
             ax.plot(
                 confs[order],
                 accs[order],
@@ -687,25 +520,16 @@ class CurveGraphPlotter(Plotter):
                 marker=marker,
                 markersize=5.0,
                 linewidth=1.8,
-                label=legend_label,
+                label=self._ece_label(run_label, ece),
             )
 
-        ax.set_xlim(0.0, 1.0)
-        ax.set_ylim(0.0, 1.02)
-        ax.set_xlabel("Mean Predicted Confidence")
-        ax.set_ylabel("Empirical Accuracy")
         ax.set_title(
-            f"{title_prefix} — Calibration Curve ({split_name.capitalize()})",
-            fontsize=12,
-            pad=10,
+            f"{title_prefix} Calibration Curve ({split_name.capitalize()})", fontsize=12, pad=10
         )
-        ax.legend(loc="upper left", framealpha=0.85)
-
-        out_path = dest_dir / f"CurveGraph_Calibration_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
+        self._style_ax(
+            ax, "Mean Predicted Confidence", "Empirical Accuracy", legend_loc="upper left"
+        )
+        return self._save_figure(fig, dest_dir, "Calibration", split_name, suffix, plt)
 
     def _render_residuals(
         self,
@@ -718,23 +542,11 @@ class CurveGraphPlotter(Plotter):
     ) -> Path:
         """Render and save a two-panel Binned Residuals plot."""
         fig, (ax_res, ax_cnt) = plt.subplots(
-            2,
-            1,
-            figsize=(8.0, 6.8),
-            sharex=True,
-            gridspec_kw={"height_ratios": [3, 1]},
+            2, 1, figsize=(8.0, 6.8), sharex=True, gridspec_kw={"height_ratios": [3, 1]}
         )
+        ax_res.axhline(0.0, linestyle="--", color="#666666", linewidth=1.2, label="Zero Residual")
 
-        ax_res.axhline(
-            0.0,
-            linestyle="--",
-            color="#666666",
-            linewidth=1.2,
-            label="Zero Residual",
-        )
-
-        n_runs = len(data)
-        n_bins = len(data[0][1])
+        n_runs, n_bins = len(data), len(data[0][1])
         bar_width = (0.75 / max(n_bins, 1)) / max(n_runs, 1)
         any_counts = False
 
@@ -742,19 +554,11 @@ class CurveGraphPlotter(Plotter):
             order = np.argsort(confs)
             confs_s = confs[order]
             res_s = accs[order] - confs_s
-
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
+            color, marker = self._run_style(idx)
             offset = (idx - (n_runs - 1) / 2.0) * bar_width
-            legend_label = f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
 
             ax_res.bar(
-                confs_s + offset,
-                res_s,
-                width=bar_width,
-                color=color,
-                edgecolor=color,
-                alpha=0.25,
+                confs_s + offset, res_s, width=bar_width, color=color, edgecolor=color, alpha=0.25
             )
             ax_res.plot(
                 confs_s,
@@ -763,9 +567,8 @@ class CurveGraphPlotter(Plotter):
                 marker=marker,
                 markersize=5.0,
                 linewidth=1.8,
-                label=legend_label,
+                label=self._ece_label(run_label, ece),
             )
-
             if counts is not None:
                 any_counts = True
                 ax_cnt.bar(
@@ -791,21 +594,101 @@ class CurveGraphPlotter(Plotter):
             )
             ax_cnt.set_yticks([])
 
-        ax_res.set_xlim(0.0, 1.0)
-        ax_res.set_ylabel("Residual (Accuracy - Confidence)")
         ax_res.set_title(
-            f"{title_prefix} — Binned Residuals ({split_name.capitalize()})",
-            fontsize=12,
-            pad=10,
+            f"{title_prefix} Binned Residuals ({split_name.capitalize()})", fontsize=12, pad=10
         )
-        ax_res.legend(loc="best", framealpha=0.85)
+        self._style_ax(ax_res, "", "Residual (Accuracy - Confidence)", ylim=None, legend_loc="best")
+        self._style_ax(ax_cnt, "Mean Predicted Confidence", "Sample Count", ylim=None)
+        return self._save_figure(fig, dest_dir, "Residuals", split_name, suffix, plt)
 
-        ax_cnt.set_xlim(0.0, 1.0)
-        ax_cnt.set_xlabel("Mean Predicted Confidence")
-        ax_cnt.set_ylabel("Sample Count")
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """Render and save enabled evaluation curves for test splits (fallback: val)."""
+        plt = self._init_plotting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
-        out_path = dest_dir / f"CurveGraph_Residuals_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
+        threshold_schemas, calibration_bins = self._validate_curve_requirements(
+            metrics_list, metric_names
+        )
+
+        thresh_split: str = self.PRIMARY_SPLIT
+        thresh_panels: list[ThresholdPanel] = []
+        if self._needs_threshold_metrics:
+            thresh_split, thresh_panels = resolve_split_with_fallback(
+                lambda s: self._collect_threshold_data(metrics_list, threshold_schemas, s),
+                self.PRIMARY_SPLIT,
+                self.FALLBACK_SPLIT,
+            )
+
+        cal_split: str = self.PRIMARY_SPLIT
+        cal_data: list[CalibrationRunEntry] = []
+        if self._needs_calibration_metrics:
+            cal_split, cal_data = resolve_split_with_fallback(
+                lambda s: self._collect_calibration_data(metrics_list, calibration_bins, s),
+                self.PRIMARY_SPLIT,
+                self.FALLBACK_SPLIT,
+            )
+
+        if not thresh_panels and not cal_data:
+            return []
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        title_prefix, suffix = resolve_run_naming(is_multi, metrics_list[0].experiment_name or "0")
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        saved_plots: list[Path] = []
+        if thresh_panels:
+            threshold_specs: tuple[
+                tuple[bool, Callable[[Any, list[ThresholdRunEntry]], None], str, str],
+                ...,
+            ] = (
+                (self.roc, self._draw_roc_ax, "ROC Curve", "ROC"),
+                (self.pr, self._draw_pr_ax, "Precision-Recall Curve", "PR"),
+                (self.det, self._draw_det_ax, "DET Curve", "DET"),
+                (self.toc, self._draw_toc_ax, "TOC Curve", "TOC"),
+                (
+                    self.cumulative,
+                    self._draw_cumulative_ax,
+                    "Cumulative Distribution / KS",
+                    "Cumulative",
+                ),
+            )
+            saved_plots.extend(
+                self._render_threshold_figure(
+                    thresh_panels,
+                    draw_fn,
+                    title,
+                    tag,
+                    thresh_split,
+                    title_prefix,
+                    suffix,
+                    dest_dir,
+                    plt,
+                )
+                for enabled, draw_fn, title, tag in threshold_specs
+                if enabled
+            )
+
+        if cal_data:
+            for enabled, render_fn in (
+                (self.calibration, self._render_calibration),
+                (self.residuals, self._render_residuals),
+            ):
+                if enabled:
+                    saved_plots.append(
+                        render_fn(cal_data, cal_split, title_prefix, suffix, dest_dir, plt)
+                    )
+
+        return saved_plots

@@ -147,7 +147,6 @@ def main() -> None:
         num_bins=10,
     )
 
-    # Split nodes into train, val, and test (70/10/20)
     train_dataset, val_dataset, test_dataset = dataset.split(
         ratios=[0.7, 0.1, 0.2],
         node_space_setting="transductive",

@@ -29,70 +29,109 @@ class VariancePlotter(Plotter):
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
 
-    def plot(
+    @staticmethod
+    def _resolve_model_group(parsed: ParsedMetrics, fallback_idx: int) -> str:
+        """Resolve the canonical model name used to aggregate multiple seeds."""
+        candidates: list[str] = []
+        if parsed.experiment_name:
+            candidates.append(parsed.experiment_name)
+        if parsed.experiment_dir is not None:
+            if parsed.experiment_dir.name:
+                candidates.append(parsed.experiment_dir.name)
+            if parsed.experiment_dir.parent.name:
+                candidates.append(parsed.experiment_dir.parent.name)
+
+        raw_name = next(
+            (c for c in candidates if SEED_SUFFIX_PATTERN.search(c)),
+            candidates[0] if candidates else f"model_{fallback_idx}",
+        )
+        return clean_experiment_name(raw_name)
+
+    def _plot_metric_panel(
         self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save multi-seed distribution violin plots for the test split (fallback: val).
+        ax: Any,
+        var_name: str,
+        model_scores: dict[str, list[float]],
+        model_order: list[str],
+    ) -> None:
+        """Draw violins, IQR bars, mean markers, and individual seed dots for one metric."""
+        arrays = [np.asarray(model_scores.get(m, []), dtype=float) for m in model_order]
+        violin_positions = [
+            i for i, arr in enumerate(arrays) if arr.size >= 2 and float(np.ptp(arr)) > 1e-12
+        ]
+        if violin_positions:
+            parts = ax.violinplot(
+                [arrays[i] for i in violin_positions],
+                positions=violin_positions,
+                widths=0.62,
+                showmeans=False,
+                showmedians=False,
+                showextrema=False,
+            )
+            for pos_idx, body in zip(violin_positions, parts["bodies"], strict=True):
+                color = self.colourblind_palette[pos_idx % len(self.colourblind_palette)]
+                body.set_facecolor(color)
+                body.set_edgecolor(color)
+                body.set_alpha(0.28)
+                body.set_linewidth(1.2)
 
-        Args:
-            metrics: Single ParsedMetrics or sequence of multi-seed metrics to plot.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside a 'plots' subfolder.
+        all_vals = np.concatenate([arr for arr in arrays if arr.size > 0])
+        y_min, y_max = float(all_vals.min()), float(all_vals.max())
+        y_span = max(y_max - y_min, 0.02)
 
-        Returns:
-            saved_plots: List containing the path to the saved violin grid PNG, or empty list.
+        for idx, arr in enumerate(arrays):
+            if arr.size == 0:
+                continue
+            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
+            marker = self.marker_succession[idx % len(self.marker_succession)]
+            mean_val = float(arr.mean())
+            std_val = float(arr.std(ddof=1)) if arr.size >= 2 else 0.0
 
-        Raises:
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
+            if arr.size >= 2:
+                q25, q75 = np.percentile(arr, [25.0, 75.0])
+                ax.vlines(
+                    idx,
+                    float(arr.min()),
+                    float(arr.max()),
+                    color="#444444",
+                    linewidth=1.1,
+                    zorder=3,
+                )
+                ax.vlines(
+                    idx, float(q25), float(q75), color=color, linewidth=5.0, alpha=0.85, zorder=4
+                )
 
-        targets = resolve_target_metrics(metrics_list, metric_names)
-        if not targets:
-            return []
-
-        split_name, grouped_data, model_order = self._resolve_split_data(metrics_list, targets)
-        if not grouped_data:
-            return []
-
-        max_seeds = max(len(vals) for m_dict in grouped_data.values() for vals in m_dict.values())
-        if max_seeds < 2:
-            warnings.warn(
-                "VariancePlotter visualizes variance across multiple seeds, but each model "
-                "group currently has only 1 run.",
-                category=UserWarning,
-                stacklevel=2,
+            ax.hlines(mean_val, idx - 0.16, idx + 0.16, color="#111111", linewidth=2.0, zorder=5)
+            jitter = np.linspace(-0.07, 0.07, arr.size) if arr.size > 1 else np.zeros(1)
+            ax.scatter(
+                np.full(arr.size, float(idx)) + jitter,
+                arr,
+                color=color,
+                marker=marker,
+                s=34,
+                edgecolors="black",
+                linewidths=0.6,
+                zorder=6,
             )
 
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi_group = len(model_order) > 1
-        title_prefix, suffix = resolve_run_naming(is_multi_group, model_order[0])
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=len(metrics_list) > 1,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
+            label_txt = f"{mean_val:.3f}\n±{std_val:.3f}" if arr.size >= 2 else f"{mean_val:.3f}"
+            ax.text(
+                idx,
+                float(arr.max()) + y_span * 0.06,
+                label_txt,
+                ha="center",
+                va="bottom",
+                fontsize=7.8,
+                fontweight="bold",
+            )
 
-        out_path = self._render_violin_grid(
-            targets=targets,
-            grouped_data=grouped_data,
-            model_order=model_order,
-            split_name=split_name,
-            title_prefix=title_prefix,
-            suffix=suffix,
-            dest_dir=dest_dir,
-            plt=plt,
-        )
-        return [out_path]
+        pad_bottom = y_span * 0.12
+        pad_top = y_span * 0.28
+        ax.set_ylim(y_min - pad_bottom, y_max + pad_top)
+        ax.set_xticks(list(range(len(model_order))))
+        ax.set_xticklabels(model_order, fontsize=9.5, fontweight="bold")
+        ax.set_ylabel(format_label(var_name), fontsize=9.5)
+        ax.set_title(format_label(var_name), fontsize=11, fontweight="bold", pad=8)
 
     def _resolve_split_data(
         self,
@@ -183,109 +222,67 @@ class VariancePlotter(Plotter):
         plt.close(fig)
         return out_path
 
-    @staticmethod
-    def _resolve_model_group(parsed: ParsedMetrics, fallback_idx: int) -> str:
-        """Resolve the canonical model name used to aggregate multiple seeds."""
-        candidates: list[str] = []
-        if parsed.experiment_name:
-            candidates.append(parsed.experiment_name)
-        if parsed.experiment_dir is not None:
-            if parsed.experiment_dir.name:
-                candidates.append(parsed.experiment_dir.name)
-            if parsed.experiment_dir.parent.name:
-                candidates.append(parsed.experiment_dir.parent.name)
-
-        raw_name = next(
-            (c for c in candidates if SEED_SUFFIX_PATTERN.search(c)),
-            candidates[0] if candidates else f"model_{fallback_idx}",
-        )
-        return clean_experiment_name(raw_name)
-
-    def _plot_metric_panel(
+    def plot(
         self,
-        ax: Any,
-        var_name: str,
-        model_scores: dict[str, list[float]],
-        model_order: list[str],
-    ) -> None:
-        """Draw violins, IQR bars, mean markers, and individual seed dots for one metric."""
-        arrays = [np.asarray(model_scores.get(m, []), dtype=float) for m in model_order]
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save multi-seed distribution violin plots for the test split (fallback: val).
 
-        # Render KDE violin bodies only where variance is non-zero across >= 2 seeds
-        violin_positions = [
-            i for i, arr in enumerate(arrays) if arr.size >= 2 and float(np.ptp(arr)) > 1e-12
-        ]
-        if violin_positions:
-            parts = ax.violinplot(
-                [arrays[i] for i in violin_positions],
-                positions=violin_positions,
-                widths=0.62,
-                showmeans=False,
-                showmedians=False,
-                showextrema=False,
-            )
-            for pos_idx, body in zip(violin_positions, parts["bodies"], strict=True):
-                color = self.colourblind_palette[pos_idx % len(self.colourblind_palette)]
-                body.set_facecolor(color)
-                body.set_edgecolor(color)
-                body.set_alpha(0.28)
-                body.set_linewidth(1.2)
+        Args:
+            metrics: Single ParsedMetrics or sequence of multi-seed metrics to plot.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside a 'plots' subfolder.
 
-        all_vals = np.concatenate([arr for arr in arrays if arr.size > 0])
-        y_min, y_max = float(all_vals.min()), float(all_vals.max())
-        y_span = max(y_max - y_min, 0.02)
+        Returns:
+            saved_plots: List containing the path to the saved violin grid PNG, or empty list.
 
-        for idx, arr in enumerate(arrays):
-            if arr.size == 0:
-                continue
-            color = self.colourblind_palette[idx % len(self.colourblind_palette)]
-            marker = self.marker_succession[idx % len(self.marker_succession)]
-            mean_val = float(arr.mean())
-            std_val = float(arr.std(ddof=1)) if arr.size >= 2 else 0.0
+        Raises:
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
-            if arr.size >= 2:
-                q25, q75 = np.percentile(arr, [25.0, 75.0])
-                ax.vlines(
-                    idx,
-                    float(arr.min()),
-                    float(arr.max()),
-                    color="#444444",
-                    linewidth=1.1,
-                    zorder=3,
-                )
-                ax.vlines(
-                    idx, float(q25), float(q75), color=color, linewidth=5.0, alpha=0.85, zorder=4
-                )
+        targets = resolve_target_metrics(metrics_list, metric_names)
+        if not targets:
+            return []
 
-            # Horizontal mean bar and deterministic jittered seed markers
-            ax.hlines(mean_val, idx - 0.16, idx + 0.16, color="#111111", linewidth=2.0, zorder=5)
-            jitter = np.linspace(-0.07, 0.07, arr.size) if arr.size > 1 else np.zeros(1)
-            ax.scatter(
-                np.full(arr.size, float(idx)) + jitter,
-                arr,
-                color=color,
-                marker=marker,
-                s=34,
-                edgecolors="black",
-                linewidths=0.6,
-                zorder=6,
+        split_name, grouped_data, model_order = self._resolve_split_data(metrics_list, targets)
+        if not grouped_data:
+            return []
+
+        max_seeds = max(len(vals) for m_dict in grouped_data.values() for vals in m_dict.values())
+        if max_seeds < 2:
+            warnings.warn(
+                "VariancePlotter visualizes variance across multiple seeds, but each model "
+                "group currently has only 1 run.",
+                category=UserWarning,
+                stacklevel=2,
             )
 
-            label_txt = f"{mean_val:.3f}\n±{std_val:.3f}" if arr.size >= 2 else f"{mean_val:.3f}"
-            ax.text(
-                idx,
-                float(arr.max()) + y_span * 0.06,
-                label_txt,
-                ha="center",
-                va="bottom",
-                fontsize=7.8,
-                fontweight="bold",
-            )
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi_group = len(model_order) > 1
+        title_prefix, suffix = resolve_run_naming(is_multi_group, model_order[0])
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=len(metrics_list) > 1,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
 
-        pad_bottom = y_span * 0.12
-        pad_top = y_span * 0.28
-        ax.set_ylim(y_min - pad_bottom, y_max + pad_top)
-        ax.set_xticks(list(range(len(model_order))))
-        ax.set_xticklabels(model_order, fontsize=9.5, fontweight="bold")
-        ax.set_ylabel(format_label(var_name), fontsize=9.5)
-        ax.set_title(format_label(var_name), fontsize=11, fontweight="bold", pad=8)
+        out_path = self._render_violin_grid(
+            targets=targets,
+            grouped_data=grouped_data,
+            model_order=model_order,
+            split_name=split_name,
+            title_prefix=title_prefix,
+            suffix=suffix,
+            dest_dir=dest_dir,
+            plt=plt,
+        )
+        return [out_path]

@@ -74,74 +74,6 @@ class HeatmapPlotter(Plotter):
 
         return model_name, dataset_name
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save cross-dataset Model x Dataset heatmaps for the test split (fallback: val).
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of multi-dataset/multi-seed metrics.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside a 'plots' subfolder.
-
-        Returns:
-            saved_plots: List containing the path to the saved heatmap grid PNG, or empty list.
-
-        Raises:
-            ImportError: If matplotlib is not installed.
-            ValueError: If any ParsedMetrics lacks valid `model_name` or `dataset` metadata.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        targets = resolve_target_metrics(metrics_list, metric_names)
-        if not targets:
-            return []
-
-        split_name, matrix_data, model_order, dataset_order = self._resolve_split_data(
-            metrics_list, targets
-        )
-        if not matrix_data:
-            return []
-
-        if len(dataset_order) < 2:
-            warnings.warn(
-                "HeatmapPlotter is designed for cross-dataset comparisons, but fewer than 2 "
-                "datasets were detected.",
-                category=UserWarning,
-                stacklevel=2,
-            )
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi_model = len(model_order) > 1
-        title_prefix, suffix = resolve_run_naming(is_multi_model, model_order[0])
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=len(metrics_list) > 1,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        out_path = self._render_heatmap_grid(
-            targets=targets,
-            matrix_data=matrix_data,
-            model_order=model_order,
-            dataset_order=dataset_order,
-            split_name=split_name,
-            title_prefix=title_prefix,
-            suffix=suffix,
-            dest_dir=dest_dir,
-            plt=plt,
-        )
-        return [out_path]
-
     def _resolve_split_data(
         self,
         metrics_list: list[ParsedMetrics],
@@ -268,7 +200,7 @@ class HeatmapPlotter(Plotter):
 
         scale_note = "Column-Normalized" if self.normalize_columns else "Global Scale"
         fig.suptitle(
-            f"{title_prefix} — Cross-Dataset Benchmark ({split_name.capitalize()}, {scale_note})",
+            f"{title_prefix} | Cross-Dataset Benchmark ({split_name.capitalize()}, {scale_note})",
             fontsize=13,
             fontweight="bold",
             y=1.01,
@@ -318,7 +250,7 @@ class HeatmapPlotter(Plotter):
                     ax.text(
                         c_i,
                         r_i,
-                        "—",
+                        "|",
                         ha="center",
                         va="center",
                         fontsize=9.5,
@@ -362,3 +294,71 @@ class HeatmapPlotter(Plotter):
             fontsize=8.0,
         )
         cbar.ax.tick_params(labelsize=7.5)
+
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save cross-dataset Model x Dataset heatmaps for the test split (fallback: val).
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of multi-dataset/multi-seed metrics.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside a 'plots' subfolder.
+
+        Returns:
+            saved_plots: List containing the path to the saved heatmap grid PNG, or empty list.
+
+        Raises:
+            ImportError: If matplotlib is not installed.
+            ValueError: If any ParsedMetrics lacks valid `model_name` or `dataset` metadata.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        targets = resolve_target_metrics(metrics_list, metric_names)
+        if not targets:
+            return []
+
+        split_name, matrix_data, model_order, dataset_order = self._resolve_split_data(
+            metrics_list, targets
+        )
+        if not matrix_data:
+            return []
+
+        if len(dataset_order) < 2:
+            warnings.warn(
+                "HeatmapPlotter is designed for cross-dataset comparisons, but fewer than 2 "
+                "datasets were detected.",
+                category=UserWarning,
+                stacklevel=2,
+            )
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi_model = len(model_order) > 1
+        title_prefix, suffix = resolve_run_naming(is_multi_model, model_order[0])
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=len(metrics_list) > 1,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        out_path = self._render_heatmap_grid(
+            targets=targets,
+            matrix_data=matrix_data,
+            model_order=model_order,
+            dataset_order=dataset_order,
+            split_name=split_name,
+            title_prefix=title_prefix,
+            suffix=suffix,
+            dest_dir=dest_dir,
+            plt=plt,
+        )
+        return [out_path]

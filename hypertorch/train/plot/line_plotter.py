@@ -22,57 +22,6 @@ from hypertorch.types.parsed_metrics import ParsedMetrics
 class LinePlotter(Plotter):
     """Generates Seaborn line plots for training and evaluation metrics."""
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save line plots across epochs or training steps.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside a 'plots' subfolder.
-
-        Returns:
-            saved_plots: List of file paths to saved line plot PNG files.
-
-        Raises:
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_plotting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        targets = resolve_target_metrics(metrics_list, metric_names)
-        x_col = metrics_list[0].x_col
-        palette = self.colourblind_palette
-
-        saved_plots: list[Path] = []
-        for var_name in targets:
-            runs_with_metric = [(idx, m) for idx, m in enumerate(metrics_list) if var_name in m]
-            if not runs_with_metric:
-                continue
-
-            plot_path = self._render_metric_plot(
-                var_name=var_name,
-                runs_with_metric=runs_with_metric,
-                metrics_list=metrics_list,
-                plots_dir=plots_dir,
-                x_col=x_col,
-                palette=palette,
-                plt=plt,
-                create_subfolder=create_subfolder,
-            )
-            saved_plots.append(plot_path)
-
-        return saved_plots
-
     @staticmethod
     def _resolve_curve_styling(total_curves: int) -> tuple[float, float]:
         """Calculate dynamic linewidth and markersize scaled down by curve count."""
@@ -242,3 +191,54 @@ class LinePlotter(Plotter):
         plt.savefig(output_path, dpi=300, bbox_inches="tight")
         plt.close(fig)
         return output_path
+
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save line plots across epochs or training steps.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside a 'plots' subfolder.
+
+        Returns:
+            saved_plots: List of file paths to saved line plot PNG files.
+
+        Raises:
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_plotting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        targets = resolve_target_metrics(metrics_list, metric_names)
+        x_col = metrics_list[0].x_col
+        palette = self.colourblind_palette
+
+        saved_plots: list[Path] = []
+        for var_name in targets:
+            runs_with_metric = [(idx, m) for idx, m in enumerate(metrics_list) if var_name in m]
+            if not runs_with_metric:
+                continue
+
+            plot_path = self._render_metric_plot(
+                var_name=var_name,
+                runs_with_metric=runs_with_metric,
+                metrics_list=metrics_list,
+                plots_dir=plots_dir,
+                x_col=x_col,
+                palette=palette,
+                plt=plt,
+                create_subfolder=create_subfolder,
+            )
+            saved_plots.append(plot_path)
+
+        return saved_plots

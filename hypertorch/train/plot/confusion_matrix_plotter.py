@@ -11,6 +11,7 @@ from hypertorch.train.plot.plot_utils import (
     normalize_metrics,
     resolve_dest_dir,
     resolve_plots_dir,
+    resolve_run_label,
     resolve_run_naming,
     resolve_split_with_fallback,
     validate_metrics_list,
@@ -28,76 +29,11 @@ class ConfusionMatrixPlotter(Plotter):
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save confusion matrices for the test split, falling back to val.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to validate against.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside categorized subfolders.
-
-        Returns:
-            saved_plots: List containing the path to the saved confusion matrix PNG, or empty list.
-
-        Raises:
-            ValueError: If confusion matrix metrics are incomplete or missing from metric_names.
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        modes: list[tuple[Literal["binary", "multiclass"], int]] = []
-        for m in metrics_list:
-            mode, num_classes = self._detect_matrix_mode(m)
-            modes.append((mode, num_classes))
-
-            if metric_names is not None:
-                requested = set(metric_names)
-                required = self._required_keys(mode, num_classes)
-                if not required.issubset(requested):
-                    raise ValueError(
-                        f"metric_names must include all required {mode} confusion matrix "
-                        f"keys to render a confusion matrix."
-                    )
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        first_run_name = metrics_list[0].experiment_name or "0"
-        _, suffix = resolve_run_naming(is_multi, first_run_name)
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        split_name, valid_matrices = self._resolve_split_matrices(metrics_list, modes)
-        if not valid_matrices:
-            return []
-
-        out_path = self._render_split_matrices(
-            split_name=split_name,
-            valid_matrices=valid_matrices,
-            dest_dir=dest_dir,
-            suffix=suffix,
-            plt=plt,
-        )
-        return [out_path]
-
     @classmethod
     def _resolve_split_matrices(
         cls,
-        metrics_list: list[ParsedMetrics],
-        modes: list[tuple[Literal["binary", "multiclass"], int]],
+        metrics_list: Sequence[ParsedMetrics],
+        modes: Sequence[tuple[Literal["binary", "multiclass"], int]],
     ) -> tuple[str, list[tuple[str, np.ndarray]]]:
         """Collect confusion matrices from the primary split, falling back to val."""
         return resolve_split_with_fallback(
@@ -109,8 +45,8 @@ class ConfusionMatrixPlotter(Plotter):
     @classmethod
     def _collect_split_matrices(
         cls,
-        metrics_list: list[ParsedMetrics],
-        modes: list[tuple[Literal["binary", "multiclass"], int]],
+        metrics_list: Sequence[ParsedMetrics],
+        modes: Sequence[tuple[Literal["binary", "multiclass"], int]],
         split_name: str,
     ) -> list[tuple[str, np.ndarray]]:
         """Extract confusion matrices for all runs containing the given split."""
@@ -118,7 +54,7 @@ class ConfusionMatrixPlotter(Plotter):
         for idx, (m, (mode, num_classes)) in enumerate(zip(metrics_list, modes, strict=True)):
             matrix = cls._extract_split_matrix(m, split_name, mode, num_classes)
             if matrix is not None:
-                label = m.experiment_name or f"run_{idx}"
+                label = resolve_run_label(m, idx)
                 valid_matrices.append((label, matrix))
         return valid_matrices
 
@@ -259,3 +195,68 @@ class ConfusionMatrixPlotter(Plotter):
         plt.savefig(out_path, dpi=300, bbox_inches="tight")
         plt.close(fig)
         return out_path
+
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save confusion matrices for the test split, falling back to val.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to validate against.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
+
+        Returns:
+            saved_plots: List containing the path to the saved confusion matrix PNG, or empty list.
+
+        Raises:
+            ValueError: If confusion matrix metrics are incomplete or missing from metric_names.
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        modes: list[tuple[Literal["binary", "multiclass"], int]] = []
+        for m in metrics_list:
+            mode, num_classes = self._detect_matrix_mode(m)
+            modes.append((mode, num_classes))
+
+            if metric_names is not None:
+                requested = set(metric_names)
+                required = self._required_keys(mode, num_classes)
+                if not required.issubset(requested):
+                    raise ValueError(
+                        f"metric_names must include all required {mode} confusion matrix "
+                        f"keys to render a confusion matrix."
+                    )
+
+        split_name, valid_matrices = self._resolve_split_matrices(metrics_list, modes)
+        if not valid_matrices:
+            return []
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        first_run_name = metrics_list[0].experiment_name or "0"
+        _, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        out_path = self._render_split_matrices(
+            split_name=split_name,
+            valid_matrices=valid_matrices,
+            dest_dir=dest_dir,
+            suffix=suffix,
+            plt=plt,
+        )
+        return [out_path]

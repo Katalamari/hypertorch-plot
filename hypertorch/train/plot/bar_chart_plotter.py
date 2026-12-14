@@ -8,7 +8,7 @@ import numpy as np
 from hypertorch.train.plot.plot_utils import (
     calculate_grid_dims,
     collect_composite_split_data,
-    collect_ranked_split_scores,
+    fetch_last_split_value,
     format_label,
     normalize_metrics,
     resolve_dest_dir,
@@ -21,6 +21,9 @@ from hypertorch.train.plot.plot_utils import (
 )
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
+
+RankedSplitScore = tuple[int, str, float]
+SplitMetricEntry = tuple[str, list[RankedSplitScore]]
 
 
 class BarChartPlotter(Plotter):
@@ -99,28 +102,22 @@ class BarChartPlotter(Plotter):
             create_subfolder=create_subfolder,
         )
 
-        # Persistent color assignment per model matching resolve_run_label()
-        model_colors = {
-            resolve_run_label(m, i): self.colourblind_palette[i % len(self.colourblind_palette)]
-            for i, m in enumerate(metrics_list)
-        }
-
         saved_plots: list[Path] = [
             self._render_split_collection(
                 split_name=split_name,
                 valid_metric_data=valid_metric_data,
-                model_colors=model_colors,
                 dest_dir=dest_dir,
                 suffix=suffix,
                 plt=plt,
             )
         ]
 
-        if len(targets) > 1:
-            comp_data = collect_composite_split_data(metrics_list, targets, split_name)
+        active_targets = [var_name for var_name, _ in valid_metric_data]
+        if len(active_targets) > 1:
+            comp_data = collect_composite_split_data(metrics_list, active_targets, split_name)
             comp_path = self._render_composite_split_chart(
                 split_name=split_name,
-                targets=targets,
+                targets=active_targets,
                 comp_data=comp_data,
                 dest_dir=dest_dir,
                 suffix=suffix,
@@ -135,12 +132,17 @@ class BarChartPlotter(Plotter):
         metrics_list: Sequence[ParsedMetrics],
         targets: Sequence[str],
         split_name: str,
-    ) -> list[tuple[str, list[tuple[str, float]]]]:
-        """Collect ranked per-metric score lists for one split."""
-        valid_metric_data: list[tuple[str, list[tuple[str, float]]]] = []
+    ) -> list[SplitMetricEntry]:
+        """Collect descending ranked `(run_idx, label, score)` entries per metric for one split."""
+        valid_metric_data: list[SplitMetricEntry] = []
         for var_name in targets:
-            scores = collect_ranked_split_scores(metrics_list, var_name, split_name)
+            scores: list[RankedSplitScore] = []
+            for run_idx, m in enumerate(metrics_list):
+                val = fetch_last_split_value(m, var_name, split_name)
+                if val is not None:
+                    scores.append((run_idx, resolve_run_label(m, run_idx), val))
             if scores:
+                scores.sort(key=lambda item: item[2], reverse=True)
                 valid_metric_data.append((var_name, scores))
         return valid_metric_data
 
@@ -204,8 +206,7 @@ class BarChartPlotter(Plotter):
     def _render_split_collection(
         self,
         split_name: str,
-        valid_metric_data: list[tuple[str, list[tuple[str, float]]]],
-        model_colors: dict[str, str],
+        valid_metric_data: list[SplitMetricEntry],
         dest_dir: Path,
         suffix: str,
         plt: Any,
@@ -222,9 +223,11 @@ class BarChartPlotter(Plotter):
 
         for idx, (var_name, scores) in enumerate(valid_metric_data):
             ax = flat_axes[idx]
-            labels = [item[0] for item in scores]
-            values = [item[1] for item in scores]
-            colors = [model_colors.get(lbl, self.colourblind_palette[0]) for lbl in labels]
+            labels = [item[1] for item in scores]
+            values = [item[2] for item in scores]
+            colors = [
+                self.colourblind_palette[item[0] % len(self.colourblind_palette)] for item in scores
+            ]
 
             x_left, x_right = self._resolve_axis_limits(values)
             span = x_right - x_left
