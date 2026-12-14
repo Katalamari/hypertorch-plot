@@ -347,7 +347,7 @@ class SplitsPlotter(Plotter):
             frameon=True,
         )
         fig.suptitle(
-            f"{title_prefix} — Split Groups — ({split_name.capitalize()})",
+            f"{title_prefix} | Split Groups | ({split_name.capitalize()})",
             fontsize=13,
             fontweight="bold",
             y=1.01,
@@ -457,13 +457,13 @@ class SplitsPlotter(Plotter):
             ax_vol.set_xticklabels(split_labels, fontsize=9.5, fontweight="bold")
             ax_vol.set_ylim(0.0, max(float(split_totals.max()) * 1.18, 1.0))
             ax_vol.set_ylabel("Sample Count", fontsize=9.5)
-            ax_vol.set_title(f"{run_label} — Split Volume & Ratio", fontsize=10.5, pad=8)
+            ax_vol.set_title(f"{run_label} | Split Volume & Ratio", fontsize=10.5, pad=8)
 
             ax_bal.set_xticks(x_pos)
             ax_bal.set_xticklabels(split_labels, fontsize=9.5, fontweight="bold")
             ax_bal.set_ylim(0.0, 100.0)
             ax_bal.set_ylabel("Class Proportion (%)", fontsize=9.5)
-            ax_bal.set_title(f"{run_label} — Class Balance Across Splits", fontsize=10.5, pad=8)
+            ax_bal.set_title(f"{run_label} | Class Balance Across Splits", fontsize=10.5, pad=8)
 
         handles, labels = axes[0, 0].get_legend_handles_labels()
         fig.legend(
@@ -475,7 +475,7 @@ class SplitsPlotter(Plotter):
             frameon=True,
         )
         fig.suptitle(
-            f"{title_prefix} — Dataset Split Comparison",
+            f"{title_prefix} | Dataset Split Comparison",
             fontsize=13,
             fontweight="bold",
             y=1.01,

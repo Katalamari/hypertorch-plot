@@ -171,7 +171,7 @@ class BarChartPlotter(Plotter):
         fontsize: float = 8.5,
         orientation: Literal["horizontal", "vertical"] = "horizontal",
     ) -> None:
-        """Annotate horizontal bars or vertical columns with formatted metric values."""
+        """Annotate horizontal/vertical bars."""
         try:
             for bar, val in zip(bars, values, strict=True):
                 if np.isnan(val):
@@ -210,7 +210,7 @@ class BarChartPlotter(Plotter):
         suffix: str,
         plt: Any,
     ) -> Path:
-        """Render a collection figure with horizontal metric subplots for one split."""
+        """Render a collection with bar subplots for one split."""
         n_plots = len(valid_metric_data)
         n_cols, n_rows = calculate_grid_dims(n_plots)
         max_models = max(len(s) for _, s in valid_metric_data)
@@ -277,7 +277,7 @@ class BarChartPlotter(Plotter):
         suffix: str,
         plt: Any,
     ) -> Path:
-        """Render comprehensive vertical grouped column chart comparing all metrics per model."""
+        """Render comprehensive chart comparing all metrics per model."""
         num_models = len(comp_data)
         num_metrics = len(targets)
         labels = [item[0] for item in comp_data]

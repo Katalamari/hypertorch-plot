@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 import re
 from statistics import NormalDist
@@ -7,12 +7,14 @@ from typing import Any
 import numpy as np
 
 from hypertorch.train.plot.plot_utils import (
+    calculate_grid_dims,
     detect_indexed_metric_count,
     fetch_last_split_value,
     fetch_split_vector,
     normalize_metrics,
     resolve_dest_dir,
     resolve_plots_dir,
+    resolve_run_label,
     resolve_run_naming,
     resolve_split_with_fallback,
     validate_metrics_list,
@@ -20,9 +22,14 @@ from hypertorch.train.plot.plot_utils import (
 from hypertorch.train.plot.plotter import Plotter
 from hypertorch.types.parsed_metrics import ParsedMetrics
 
+ThresholdRunEntry = tuple[str, dict[str, np.ndarray]]
+ThresholdPanel = tuple[str | None, list[ThresholdRunEntry]]
+CalibrationRunEntry = tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]
+
 
 class CurveGraphPlotter(Plotter):
     THRESHOLD_PATTERN: re.Pattern[str] = re.compile(r"^(tp|fp|tn|fn)_t(\d+)$")
+    MULTICLASS_THRESHOLD_PATTERN: re.Pattern[str] = re.compile(r"^(tp|fp|tn|fn)_c(\d+)_t(\d+)$")
     CALIBRATION_PATTERN: re.Pattern[str] = re.compile(r"^cal_(conf|acc)_(\d+)$")
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
@@ -40,6 +47,15 @@ class CurveGraphPlotter(Plotter):
         """
         Renders evaluation curves from logged metrics.
         Currently supports ROC, TOC, DET, Precision-Recall, Calibration, Cumulative, and Residuals.
+
+        Args:
+            roc: Enable Receiver Operating Characteristic (ROC) curve.
+            toc: Enable Total Operating Characteristic (TOC) curve.
+            det: Enable Detection Error Tradeoff (DET) curve.
+            pr: Enable Precision-Recall (PR) curve.
+            calibration: Enable Calibration Curve (Reliability Diagram).
+            cumulative: Enable Cumulative Distribution (ECDF / KS) curve.
+            residuals: Enable Binned Calibration Residuals plot.
         """
         if not any((roc, toc, det, pr, calibration, cumulative, residuals)):
             raise ValueError(
@@ -67,25 +83,40 @@ class CurveGraphPlotter(Plotter):
 
     def _validate_curve_requirements(
         self,
-        metrics_list: list[ParsedMetrics],
+        metrics_list: Sequence[ParsedMetrics],
         metric_names: list[str] | None,
-    ) -> tuple[list[int], list[int]]:
+    ) -> tuple[list[tuple[int | None, int]], list[int]]:
         """Validate required threshold and calibration keys across all runs."""
-        threshold_counts: list[int] = []
+        threshold_schemas: list[tuple[int | None, int]] = []
         calibration_bins: list[int] = []
         requested = set(metric_names) if metric_names is not None else None
 
         for m in metrics_list:
             if self._needs_threshold_metrics:
-                n_thresh = self._detect_threshold_count(m)
-                threshold_counts.append(n_thresh)
+                n_classes, n_thresh = self._detect_threshold_schema(m)
+                threshold_schemas.append((n_classes, n_thresh))
                 if requested is not None:
-                    req = {f"{k}_t{i}" for i in range(n_thresh) for k in ("tp", "fp", "tn", "fn")}
-                    if not req.issubset(requested):
-                        raise ValueError(
-                            "metric_names must include all required thresholded "
-                            "(tp_t*, fp_t*, tn_t*, fn_t*) keys."
-                        )
+                    if n_classes is None:
+                        req = {
+                            f"{k}_t{i}" for i in range(n_thresh) for k in ("tp", "fp", "tn", "fn")
+                        }
+                        if not req.issubset(requested):
+                            raise ValueError(
+                                "metric_names must include all required thresholded "
+                                "(tp_t*, fp_t*, tn_t*, fn_t*) keys."
+                            )
+                    else:
+                        req = {
+                            f"{k}_c{c}_t{i}"
+                            for c in range(n_classes)
+                            for i in range(n_thresh)
+                            for k in ("tp", "fp", "tn", "fn")
+                        }
+                        if not req.issubset(requested):
+                            raise ValueError(
+                                "metric_names must include all required multiclass thresholded "
+                                "(tp_c*_t*, fp_c*_t*, tn_c*_t*, fn_c*_t*) keys."
+                            )
 
             if self._needs_calibration_metrics:
                 n_bins = self._detect_calibration_bins(m)
@@ -98,7 +129,16 @@ class CurveGraphPlotter(Plotter):
                             "(cal_conf_*, cal_acc_*) keys."
                         )
 
-        return threshold_counts, calibration_bins
+        if threshold_schemas:
+            unique_class_counts = {n_cls for n_cls, _ in threshold_schemas}
+            if len(unique_class_counts) > 1:
+                raise ValueError(
+                    "All ParsedMetrics runs must share the same classification mode and "
+                    "number of classes for threshold curves."
+                )
+            n_classes = threshold_schemas[0][0]
+
+        return threshold_schemas, calibration_bins
 
     def plot(
         self,
@@ -115,7 +155,7 @@ class CurveGraphPlotter(Plotter):
         metrics_list = normalize_metrics(metrics)
         validate_metrics_list(metrics_list)
 
-        threshold_counts, calibration_bins = self._validate_curve_requirements(
+        threshold_schemas, calibration_bins = self._validate_curve_requirements(
             metrics_list, metric_names
         )
 
@@ -133,20 +173,40 @@ class CurveGraphPlotter(Plotter):
         saved_plots: list[Path] = []
 
         if self._needs_threshold_metrics:
-            thresh_split, thresh_data = self._resolve_threshold_data(metrics_list, threshold_counts)
-            if thresh_data:
-                threshold_renderers = (
-                    (self.roc, self._render_roc),
-                    (self.pr, self._render_pr),
-                    (self.det, self._render_det),
-                    (self.toc, self._render_toc),
-                    (self.cumulative, self._render_cumulative),
+            thresh_split, thresh_panels = self._resolve_threshold_data(
+                metrics_list, threshold_schemas
+            )
+            if thresh_panels:
+                threshold_specs: tuple[
+                    tuple[bool, Callable[[Any, list[ThresholdRunEntry]], None], str, str],
+                    ...,
+                ] = (
+                    (self.roc, self._draw_roc_ax, "ROC Curve", "ROC"),
+                    (self.pr, self._draw_pr_ax, "Precision-Recall Curve", "PR"),
+                    (self.det, self._draw_det_ax, "DET Curve", "DET"),
+                    (self.toc, self._draw_toc_ax, "TOC Curve", "TOC"),
+                    (
+                        self.cumulative,
+                        self._draw_cumulative_ax,
+                        "Cumulative Distribution / KS",
+                        "Cumulative",
+                    ),
                 )
-                saved_plots.extend(
-                    render_fn(thresh_data, thresh_split, title_prefix, suffix, dest_dir, plt)
-                    for enabled, render_fn in threshold_renderers
-                    if enabled
-                )
+                for enabled, draw_fn, curve_title, filename_tag in threshold_specs:
+                    if enabled:
+                        saved_plots.append(
+                            self._render_threshold_figure(
+                                panels=thresh_panels,
+                                draw_fn=draw_fn,
+                                curve_title=curve_title,
+                                filename_tag=filename_tag,
+                                split_name=thresh_split,
+                                title_prefix=title_prefix,
+                                suffix=suffix,
+                                dest_dir=dest_dir,
+                                plt=plt,
+                            )
+                        )
 
         if self._needs_calibration_metrics:
             cal_split, cal_data = self._resolve_calibration_data(metrics_list, calibration_bins)
@@ -166,12 +226,12 @@ class CurveGraphPlotter(Plotter):
     @classmethod
     def _resolve_threshold_data(
         cls,
-        metrics_list: list[ParsedMetrics],
-        threshold_counts: list[int],
-    ) -> tuple[str, list[tuple[str, dict[str, np.ndarray]]]]:
-        """Collect threshold metrics from the primary (test) split, falling back to val."""
+        metrics_list: Sequence[ParsedMetrics],
+        threshold_schemas: Sequence[tuple[int | None, int]],
+    ) -> tuple[str, list[ThresholdPanel]]:
+        """Collect threshold panels from the primary (test) split, falling back to val."""
         return resolve_split_with_fallback(
-            lambda split: cls._collect_threshold_data(metrics_list, threshold_counts, split),
+            lambda split: cls._collect_threshold_data(metrics_list, threshold_schemas, split),
             cls.PRIMARY_SPLIT,
             cls.FALLBACK_SPLIT,
         )
@@ -179,9 +239,9 @@ class CurveGraphPlotter(Plotter):
     @classmethod
     def _resolve_calibration_data(
         cls,
-        metrics_list: list[ParsedMetrics],
-        calibration_bins: list[int],
-    ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]]]:
+        metrics_list: Sequence[ParsedMetrics],
+        calibration_bins: Sequence[int],
+    ) -> tuple[str, list[CalibrationRunEntry]]:
         """Collect calibration metrics from the primary (test) split, falling back to val."""
         return resolve_split_with_fallback(
             lambda split: cls._collect_calibration_data(metrics_list, calibration_bins, split),
@@ -191,7 +251,7 @@ class CurveGraphPlotter(Plotter):
 
     @classmethod
     def _detect_threshold_count(cls, parsed: ParsedMetrics) -> int:
-        """Detect and validate the number of threshold steps logged in ParsedMetrics."""
+        """Detect and validate the number of binary threshold steps logged in ParsedMetrics."""
         return detect_indexed_metric_count(
             parsed,
             cls.THRESHOLD_PATTERN,
@@ -200,6 +260,36 @@ class CurveGraphPlotter(Plotter):
             "fn_t{k} for at least 2 thresholds)",
             index_group=2,
         )
+
+    @classmethod
+    def _detect_threshold_schema(cls, parsed: ParsedMetrics) -> tuple[int | None, int]:
+        """Detect binary `(None, n_thresh)` or multiclass `(n_classes, n_thresh)` threshold keys."""
+        names = set(parsed.names())
+        mc_matches = [
+            (int(match.group(2)), int(match.group(3)))
+            for name in names
+            if (match := cls.MULTICLASS_THRESHOLD_PATTERN.match(name)) is not None
+        ]
+        if mc_matches:
+            n_classes = max(c for c, _ in mc_matches) + 1
+            n_thresh = max(t for _, t in mc_matches) + 1
+            expected = {
+                f"{k}_c{c}_t{t}"
+                for c in range(n_classes)
+                for t in range(n_thresh)
+                for k in ("tp", "fp", "tn", "fn")
+            }
+            if n_classes >= 2 and n_thresh >= 2 and expected.issubset(names):
+                return n_classes, n_thresh
+
+            run_id = parsed.experiment_name or "unknown"
+            raise ValueError(
+                f"ParsedMetrics '{run_id}' does not contain complete multiclass thresholded "
+                "confusion metrics (tp_c{c}_t{k}, fp_c{c}_t{k}, tn_c{c}_t{k}, fn_c{c}_t{k} "
+                "for at least 2 classes and 2 thresholds)."
+            )
+
+        return None, cls._detect_threshold_count(parsed)
 
     @classmethod
     def _detect_calibration_bins(cls, parsed: ParsedMetrics) -> int:
@@ -215,37 +305,73 @@ class CurveGraphPlotter(Plotter):
     @classmethod
     def _collect_threshold_data(
         cls,
-        metrics_list: list[ParsedMetrics],
-        threshold_counts: list[int],
+        metrics_list: Sequence[ParsedMetrics],
+        threshold_schemas: Sequence[tuple[int | None, int]],
         split_name: str,
-    ) -> list[tuple[str, dict[str, np.ndarray]]]:
-        """Extract thresholded TP/FP/TN/FN arrays for each run containing the split."""
-        collected: list[tuple[str, dict[str, np.ndarray]]] = []
-        for idx, (m, n_thresh) in enumerate(zip(metrics_list, threshold_counts, strict=True)):
-            arrays: dict[str, np.ndarray] = {}
-            complete = True
-            for k in ("tp", "fp", "tn", "fn"):
-                vec = fetch_split_vector(m, [f"{k}_t{i}" for i in range(n_thresh)], split_name)
-                if vec is None:
-                    complete = False
-                    break
-                arrays[k] = vec
+    ) -> list[ThresholdPanel]:
+        """
+        Extract thresholded TP/FP/TN/FN arrays per panel for each run containing the split.
 
-            if complete:
-                label = m.experiment_name or f"run_{idx}"
-                collected.append((label, arrays))
+        Binary schemas yield a single `(None, entries)` panel; multiclass schemas yield one
+        `(class_title, entries)` OvR panel per class.
+        """
+        if not metrics_list:
+            return []
 
-        return collected
+        n_classes = threshold_schemas[0][0]
+        if n_classes is None:
+            entries: list[ThresholdRunEntry] = []
+            for idx, (m, (_, n_thresh)) in enumerate(
+                zip(metrics_list, threshold_schemas, strict=True)
+            ):
+                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx=None)
+                if arrays is not None:
+                    entries.append((resolve_run_label(m, idx), arrays))
+            return [(None, entries)] if entries else []
+
+        panels: list[ThresholdPanel] = []
+        for c_idx in range(n_classes):
+            class_entries: list[ThresholdRunEntry] = []
+            for idx, (m, (_, n_thresh)) in enumerate(
+                zip(metrics_list, threshold_schemas, strict=True)
+            ):
+                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx=c_idx)
+                if arrays is not None:
+                    class_entries.append((resolve_run_label(m, idx), arrays))
+            if class_entries:
+                title = f"Class {c_idx}"
+                panels.append((title, class_entries))
+
+        return panels
+
+    @staticmethod
+    def _fetch_threshold_arrays(
+        parsed: ParsedMetrics,
+        n_thresh: int,
+        split_name: str,
+        class_idx: int | None,
+    ) -> dict[str, np.ndarray] | None:
+        """Fetch TP/FP/TN/FN vectors for a binary run or a single OvR class."""
+        arrays: dict[str, np.ndarray] = {}
+        suffix = f"_c{class_idx}_t" if class_idx is not None else "_t"
+        for k in ("tp", "fp", "tn", "fn"):
+            vec = fetch_split_vector(
+                parsed, [f"{k}{suffix}{i}" for i in range(n_thresh)], split_name
+            )
+            if vec is None:
+                return None
+            arrays[k] = vec
+        return arrays
 
     @classmethod
     def _collect_calibration_data(
         cls,
-        metrics_list: list[ParsedMetrics],
-        calibration_bins: list[int],
+        metrics_list: Sequence[ParsedMetrics],
+        calibration_bins: Sequence[int],
         split_name: str,
-    ) -> list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]]:
+    ) -> list[CalibrationRunEntry]:
         """Extract calibration (confidence, accuracy, optional bin counts & ECE) per run."""
-        collected: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]] = []
+        collected: list[CalibrationRunEntry] = []
         for idx, (m, n_bins) in enumerate(zip(metrics_list, calibration_bins, strict=True)):
             confs = fetch_split_vector(m, [f"cal_conf_{b}" for b in range(n_bins)], split_name)
             accs = fetch_split_vector(m, [f"cal_acc_{b}" for b in range(n_bins)], split_name)
@@ -254,7 +380,7 @@ class CurveGraphPlotter(Plotter):
 
             counts = fetch_split_vector(m, [f"cal_count_{b}" for b in range(n_bins)], split_name)
             ece = fetch_last_split_value(m, "ece", split_name)
-            label = m.experiment_name or f"run_{idx}"
+            label = resolve_run_label(m, idx)
             collected.append((label, confs, accs, counts, ece))
 
         return collected
@@ -264,18 +390,63 @@ class CurveGraphPlotter(Plotter):
         """Compute area under curve via the trapezoidal rule (NumPy 1.x & 2.x safe)."""
         return float(np.sum(0.5 * (y[1:] + y[:-1]) * (x[1:] - x[:-1])))
 
-    def _render_cumulative(
+    def _render_threshold_figure(
         self,
-        data: list[tuple[str, dict[str, np.ndarray]]],
+        panels: list[ThresholdPanel],
+        draw_fn: Callable[[Any, list[ThresholdRunEntry]], None],
+        curve_title: str,
+        filename_tag: str,
         split_name: str,
         title_prefix: str,
         suffix: str,
         dest_dir: Path,
         plt: Any,
     ) -> Path:
-        """Render and save the Cumulative Distribution (ECDF / KS) curve."""
-        fig, ax = plt.subplots(figsize=(8.0, 5.5))
+        """Render a single binary panel or a multiclass OvR grid into one image file."""
+        is_binary = len(panels) == 1 and panels[0][0] is None
 
+        if is_binary:
+            fig, ax = plt.subplots(figsize=(8.0, 5.5))
+            draw_fn(ax, panels[0][1])
+            ax.set_title(
+                f"{title_prefix} {curve_title} ({split_name.capitalize()})",
+                fontsize=12,
+                pad=10,
+            )
+        else:
+            n_plots = len(panels)
+            n_cols, n_rows = calculate_grid_dims(n_plots)
+            fig, axes = plt.subplots(
+                n_rows,
+                n_cols,
+                figsize=(6.4 * n_cols, 5.0 * n_rows),
+                squeeze=False,
+            )
+            flat_axes = axes.flatten()
+
+            for idx, (class_title, run_entries) in enumerate(panels):
+                ax = flat_axes[idx]
+                draw_fn(ax, run_entries)
+                ax.set_title(class_title or f"Class {idx}", fontsize=11, fontweight="bold", pad=8)
+
+            for empty_idx in range(n_plots, len(flat_axes)):
+                flat_axes[empty_idx].set_visible(False)
+
+            fig.suptitle(
+                f"{title_prefix} — {curve_title} ({split_name.capitalize()})",
+                fontsize=13,
+                fontweight="bold",
+                y=1.01,
+            )
+
+        out_path = dest_dir / f"CurveGraph_{filename_tag}_{split_name}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
+    def _draw_cumulative_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
+        """Draw the Cumulative Distribution (ECDF / KS) curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
             tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
             thresholds = np.linspace(0.0, 1.0, len(tp))
@@ -324,31 +495,10 @@ class CurveGraphPlotter(Plotter):
         ax.set_ylim(0.0, 1.02)
         ax.set_xlabel("Score Threshold")
         ax.set_ylabel("Cumulative Proportion")
-        ax.set_title(
-            f"{title_prefix} — Cumulative Distribution / KS ({split_name.capitalize()})",
-            fontsize=12,
-            pad=10,
-        )
         ax.legend(loc="lower right", framealpha=0.85)
 
-        out_path = dest_dir / f"CurveGraph_Cumulative_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def _render_roc(
-        self,
-        data: list[tuple[str, dict[str, np.ndarray]]],
-        split_name: str,
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render and save the ROC curve."""
-        fig, ax = plt.subplots(figsize=(8.0, 5.5))
-
+    def _draw_roc_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
+        """Draw the ROC curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
             tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
             fpr = np.divide(fp, fp + tn, out=np.zeros_like(fp), where=(fp + tn) != 0)
@@ -377,27 +527,10 @@ class CurveGraphPlotter(Plotter):
         ax.set_ylim(0.0, 1.02)
         ax.set_xlabel("False Positive Rate (FPR)")
         ax.set_ylabel("True Positive Rate (TPR)")
-        ax.set_title(f"{title_prefix} — ROC Curve ({split_name.capitalize()})", fontsize=12, pad=10)
         ax.legend(loc="lower right", framealpha=0.85)
 
-        out_path = dest_dir / f"CurveGraph_ROC_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def _render_pr(
-        self,
-        data: list[tuple[str, dict[str, np.ndarray]]],
-        split_name: str,
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render and save the Precision-Recall curve."""
-        fig, ax = plt.subplots(figsize=(8.0, 5.5))
-
+    def _draw_pr_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
+        """Draw the Precision-Recall curve onto an axis."""
         for idx, (run_label, arr) in enumerate(data):
             tp, fp, fn = arr["tp"], arr["fp"], arr["fn"]
             recall = np.divide(tp, tp + fn, out=np.zeros_like(tp), where=(tp + fn) != 0)
@@ -423,31 +556,11 @@ class CurveGraphPlotter(Plotter):
         ax.set_ylim(0.0, 1.02)
         ax.set_xlabel("Recall")
         ax.set_ylabel("Precision")
-        ax.set_title(
-            f"{title_prefix} — Precision-Recall Curve ({split_name.capitalize()})",
-            fontsize=12,
-            pad=10,
-        )
         ax.legend(loc="lower left", framealpha=0.85)
 
-        out_path = dest_dir / f"CurveGraph_PR_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def _render_det(
-        self,
-        data: list[tuple[str, dict[str, np.ndarray]]],
-        split_name: str,
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render and save the Detection Error Tradeoff (DET) curve on normal-deviate axes."""
+    def _draw_det_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
+        """Draw the Detection Error Tradeoff (DET) curve on normal-deviate axes."""
         norm = NormalDist()
-        fig, ax = plt.subplots(figsize=(8.0, 5.5))
 
         for idx, (run_label, arr) in enumerate(data):
             tp, fp, tn, fn = arr["tp"], arr["fp"], arr["tn"], arr["fn"]
@@ -483,27 +596,10 @@ class CurveGraphPlotter(Plotter):
         ax.set_yticklabels(tick_labels)
         ax.set_xlabel("False Positive Rate (FPR)")
         ax.set_ylabel("False Negative Rate (FNR)")
-        ax.set_title(f"{title_prefix} — DET Curve ({split_name.capitalize()})", fontsize=12, pad=10)
         ax.legend(loc="upper right", framealpha=0.85)
 
-        out_path = dest_dir / f"CurveGraph_DET_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def _render_toc(
-        self,
-        data: list[tuple[str, dict[str, np.ndarray]]],
-        split_name: str,
-        title_prefix: str,
-        suffix: str,
-        dest_dir: Path,
-        plt: Any,
-    ) -> Path:
-        """Render and save the Total Operating Characteristic (TOC) curve."""
-        fig, ax = plt.subplots(figsize=(8.0, 5.5))
-
+    def _draw_toc_ax(self, ax: Any, data: list[ThresholdRunEntry]) -> None:
+        """Draw the Total Operating Characteristic (TOC) curve onto an axis."""
         ref_arr = data[0][1]
         positives = float((ref_arr["tp"] + ref_arr["fn"])[0])
         negatives = float((ref_arr["fp"] + ref_arr["tn"])[0])
@@ -556,18 +652,11 @@ class CurveGraphPlotter(Plotter):
         ax.set_ylim(0.0, max(positives * 1.05, 1.0))
         ax.set_xlabel("Hits + False Alarms (TP + FP)")
         ax.set_ylabel("Hits (TP)")
-        ax.set_title(f"{title_prefix} — TOC Curve ({split_name.capitalize()})", fontsize=12, pad=10)
         ax.legend(loc="lower right", framealpha=0.85)
-
-        out_path = dest_dir / f"CurveGraph_TOC_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
 
     def _render_calibration(
         self,
-        data: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]],
+        data: list[CalibrationRunEntry],
         split_name: str,
         title_prefix: str,
         suffix: str,
@@ -620,7 +709,7 @@ class CurveGraphPlotter(Plotter):
 
     def _render_residuals(
         self,
-        data: list[tuple[str, np.ndarray, np.ndarray, np.ndarray | None, float | None]],
+        data: list[CalibrationRunEntry],
         split_name: str,
         title_prefix: str,
         suffix: str,
