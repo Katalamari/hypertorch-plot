@@ -35,12 +35,101 @@ class RadarPlotter(Plotter):
         super().__init__()
         self.zero_baseline = zero_baseline
 
-    @staticmethod
-    def _build_closed_angles(num_metrics: int) -> list[float]:
-        """Return evenly spaced polar angles closed back to the starting angle."""
-        angles = np.linspace(0.0, 2.0 * np.pi, num_metrics, endpoint=False).tolist()
-        angles.append(angles[0])
-        return angles
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render an individual-quadrant radar grid and an overlapped radar chart for the test split.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to plot (minimum 3).
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
+
+        Returns:
+            saved_plots: List of file paths to generated PNG images.
+
+        Raises:
+            ValueError: If fewer than 3 target metrics are available.
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        if len(metrics_list) == 1:
+            warnings.warn(
+                "RadarPlotter is designed for multi-model comparisons, but only 1 "
+                "experiment run was provided.",
+                category=UserWarning,
+                stacklevel=2,
+            )
+
+        targets = resolve_target_metrics(metrics_list, metric_names)
+        if not targets:
+            return []
+        if len(targets) < 3:
+            raise ValueError(
+                "RadarPlotter requires at least 3 metrics "
+                f"to form a radar chart; got {len(targets)}."
+            )
+
+        comp_data = collect_composite_split_data(metrics_list, targets, self.SPLIT_NAME)
+        if not comp_data:
+            return []
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        first_run_name = metrics_list[0].experiment_name or "0"
+        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        # Persistent color and marker assignment per entry across both charts
+        model_styles = [
+            (
+                self.colourblind_palette[i % len(self.colourblind_palette)],
+                self.marker_succession[i % len(self.marker_succession)],
+            )
+            for i in range(len(comp_data))
+        ]
+
+        all_values = [v for _, m in comp_data for v in m.values()]
+        r_min, r_max = self._resolve_axis_limits(all_values)
+
+        saved_plots: list[Path] = [
+            self._render_individual_radars(
+                targets=targets,
+                comp_data=comp_data,
+                model_styles=model_styles,
+                r_bounds=(r_min, r_max),
+                title_prefix=title_prefix,
+                suffix=suffix,
+                dest_dir=dest_dir,
+                plt=plt,
+            ),
+            self._render_overlapped_radar(
+                targets=targets,
+                comp_data=comp_data,
+                model_styles=model_styles,
+                r_bounds=(r_min, r_max),
+                title_prefix=title_prefix,
+                suffix=suffix,
+                dest_dir=dest_dir,
+                plt=plt,
+            ),
+        ]
+
+        return saved_plots
 
     def _render_individual_radars(
         self,
@@ -191,98 +280,9 @@ class RadarPlotter(Plotter):
         ax.tick_params(axis="y", labelsize=7.5)
         ax.grid(True, linestyle="--", alpha=0.55)
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render an individual-quadrant radar grid and an overlapped radar chart for the test split.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to plot (minimum 3).
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside categorized subfolders.
-
-        Returns:
-            saved_plots: List of file paths to generated PNG images.
-
-        Raises:
-            ValueError: If fewer than 3 target metrics are available.
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        if len(metrics_list) == 1:
-            warnings.warn(
-                "RadarPlotter is designed for multi-model comparisons, but only 1 "
-                "experiment run was provided.",
-                category=UserWarning,
-                stacklevel=2,
-            )
-
-        targets = resolve_target_metrics(metrics_list, metric_names)
-        if not targets:
-            return []
-        if len(targets) < 3:
-            raise ValueError(
-                "RadarPlotter requires at least 3 metrics "
-                f"to form a radar chart; got {len(targets)}."
-            )
-
-        comp_data = collect_composite_split_data(metrics_list, targets, self.SPLIT_NAME)
-        if not comp_data:
-            return []
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        first_run_name = metrics_list[0].experiment_name or "0"
-        title_prefix, suffix = resolve_run_naming(is_multi, first_run_name)
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        # Persistent color and marker assignment per entry across both charts
-        model_styles = [
-            (
-                self.colourblind_palette[i % len(self.colourblind_palette)],
-                self.marker_succession[i % len(self.marker_succession)],
-            )
-            for i in range(len(comp_data))
-        ]
-
-        all_values = [v for _, m in comp_data for v in m.values()]
-        r_min, r_max = self._resolve_axis_limits(all_values)
-
-        saved_plots: list[Path] = [
-            self._render_individual_radars(
-                targets=targets,
-                comp_data=comp_data,
-                model_styles=model_styles,
-                r_bounds=(r_min, r_max),
-                title_prefix=title_prefix,
-                suffix=suffix,
-                dest_dir=dest_dir,
-                plt=plt,
-            ),
-            self._render_overlapped_radar(
-                targets=targets,
-                comp_data=comp_data,
-                model_styles=model_styles,
-                r_bounds=(r_min, r_max),
-                title_prefix=title_prefix,
-                suffix=suffix,
-                dest_dir=dest_dir,
-                plt=plt,
-            ),
-        ]
-
-        return saved_plots
+    @staticmethod
+    def _build_closed_angles(num_metrics: int) -> list[float]:
+        """Return evenly spaced polar angles closed back to the starting angle."""
+        angles = np.linspace(0.0, 2.0 * np.pi, num_metrics, endpoint=False).tolist()
+        angles.append(angles[0])
+        return angles

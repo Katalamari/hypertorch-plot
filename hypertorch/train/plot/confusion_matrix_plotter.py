@@ -29,6 +29,149 @@ class ConfusionMatrixPlotter(Plotter):
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
 
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save confusion matrices for the test split, falling back to val.
+
+        Args:
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to validate against.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
+
+        Returns:
+            saved_plots: List containing the path to the saved confusion matrix PNG, or empty list.
+
+        Raises:
+            ValueError: If confusion matrix metrics are incomplete or missing from metric_names.
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        modes: list[tuple[Literal["binary", "multiclass"], int]] = []
+        for m in metrics_list:
+            mode, num_classes = self._detect_matrix_mode(m)
+            modes.append((mode, num_classes))
+
+            if metric_names is not None:
+                requested = set(metric_names)
+                required = self._required_keys(mode, num_classes)
+                if not required.issubset(requested):
+                    raise ValueError(
+                        f"metric_names must include all required {mode} confusion matrix "
+                        f"keys to render a confusion matrix."
+                    )
+
+        split_name, valid_matrices = self._resolve_split_matrices(metrics_list, modes)
+        if not valid_matrices:
+            return []
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        first_run_name = metrics_list[0].experiment_name or "0"
+        _, suffix = resolve_run_naming(is_multi, first_run_name)
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
+        )
+
+        out_path = self._render_split_matrices(
+            split_name=split_name,
+            valid_matrices=valid_matrices,
+            dest_dir=dest_dir,
+            suffix=suffix,
+            plt=plt,
+        )
+        return [out_path]
+
+    def _render_split_matrices(
+        self,
+        split_name: str,
+        valid_matrices: list[tuple[str, np.ndarray]],
+        dest_dir: Path,
+        suffix: str,
+        plt: Any,
+    ) -> Path:
+        """Render a grid of confusion matrix heatmaps for one evaluation split."""
+        n_plots = len(valid_matrices)
+        n_cols, n_rows = calculate_grid_dims(n_plots)
+        max_classes = max(matrix.shape[0] for _, matrix in valid_matrices)
+
+        per_plot_w = max(4.6, 0.9 * max_classes)
+        per_plot_h = max(4.2, 0.85 * max_classes)
+        fig_width = max(5.2, per_plot_w * n_cols)
+        fig_height = max(4.4, per_plot_h * n_rows)
+
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_width, fig_height), squeeze=False)
+        flat_axes = axes.flatten()
+
+        for idx, (run_label, matrix) in enumerate(valid_matrices):
+            ax = flat_axes[idx]
+            num_classes = matrix.shape[0]
+            row_sums = matrix.sum(axis=1, keepdims=True)
+            norm_matrix = np.divide(
+                matrix,
+                row_sums,
+                out=np.zeros_like(matrix),
+                where=row_sums != 0,
+            )
+
+            ax.imshow(norm_matrix, interpolation="nearest", cmap="Blues", vmin=0.0, vmax=1.0)
+
+            cell_fontsize = 10.0 if num_classes <= 3 else (8.5 if num_classes <= 6 else 7.5)
+            for row in range(num_classes):
+                for col in range(num_classes):
+                    count_val: int = round(matrix[row, col])
+                    pct_val: float = norm_matrix[row, col] * 100.0
+                    text_color: str = "white" if norm_matrix[row, col] > 0.55 else "black"
+                    ax.text(
+                        col,
+                        row,
+                        f"{count_val}\n({pct_val:.1f}%)",
+                        ha="center",
+                        va="center",
+                        color=text_color,
+                        fontsize=cell_fontsize,
+                        fontweight="bold",
+                    )
+
+            ticks = list(range(num_classes))
+            if num_classes == 2:
+                x_labels = ["Pred 0", "Pred 1"]
+                y_labels = ["Actual 0", "Actual 1"]
+            else:
+                x_labels = [str(i) for i in ticks]
+                y_labels = [str(i) for i in ticks]
+
+            ax.set_xticks(ticks)
+            ax.set_xticklabels(x_labels, fontsize=9.5)
+            ax.set_yticks(ticks)
+            ax.set_yticklabels(y_labels, fontsize=9.5)
+            ax.set_xlabel("Predicted Label", fontsize=9.5)
+            ax.set_ylabel("True Label", fontsize=9.5)
+            ax.set_title(run_label, fontsize=11, pad=8)
+
+        for empty_idx in range(n_plots, len(flat_axes)):
+            flat_axes[empty_idx].set_visible(False)
+
+        fig.suptitle(split_name.capitalize(), fontsize=13, fontweight="bold", y=1.01)
+
+        out_path = dest_dir / f"ConfusionMatrix_{split_name}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path
+
     @classmethod
     def _resolve_split_matrices(
         cls,
@@ -117,146 +260,3 @@ class ConfusionMatrixPlotter(Plotter):
         keys = [f"cm_{row}_{col}" for row in range(num_classes) for col in range(num_classes)]
         vec = fetch_split_vector(parsed, keys, split_name)
         return vec.reshape((num_classes, num_classes)) if vec is not None else None
-
-    def _render_split_matrices(
-        self,
-        split_name: str,
-        valid_matrices: list[tuple[str, np.ndarray]],
-        dest_dir: Path,
-        suffix: str,
-        plt: Any,
-    ) -> Path:
-        """Render a grid of confusion matrix heatmaps for one evaluation split."""
-        n_plots = len(valid_matrices)
-        n_cols, n_rows = calculate_grid_dims(n_plots)
-        max_classes = max(matrix.shape[0] for _, matrix in valid_matrices)
-
-        per_plot_w = max(4.6, 0.9 * max_classes)
-        per_plot_h = max(4.2, 0.85 * max_classes)
-        fig_width = max(5.2, per_plot_w * n_cols)
-        fig_height = max(4.4, per_plot_h * n_rows)
-
-        fig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_width, fig_height), squeeze=False)
-        flat_axes = axes.flatten()
-
-        for idx, (run_label, matrix) in enumerate(valid_matrices):
-            ax = flat_axes[idx]
-            num_classes = matrix.shape[0]
-            row_sums = matrix.sum(axis=1, keepdims=True)
-            norm_matrix = np.divide(
-                matrix,
-                row_sums,
-                out=np.zeros_like(matrix),
-                where=row_sums != 0,
-            )
-
-            ax.imshow(norm_matrix, interpolation="nearest", cmap="Blues", vmin=0.0, vmax=1.0)
-
-            cell_fontsize = 10.0 if num_classes <= 3 else (8.5 if num_classes <= 6 else 7.5)
-            for row in range(num_classes):
-                for col in range(num_classes):
-                    count_val: int = round(matrix[row, col])
-                    pct_val: float = norm_matrix[row, col] * 100.0
-                    text_color: str = "white" if norm_matrix[row, col] > 0.55 else "black"
-                    ax.text(
-                        col,
-                        row,
-                        f"{count_val}\n({pct_val:.1f}%)",
-                        ha="center",
-                        va="center",
-                        color=text_color,
-                        fontsize=cell_fontsize,
-                        fontweight="bold",
-                    )
-
-            ticks = list(range(num_classes))
-            if num_classes == 2:
-                x_labels = ["Pred 0", "Pred 1"]
-                y_labels = ["Actual 0", "Actual 1"]
-            else:
-                x_labels = [str(i) for i in ticks]
-                y_labels = [str(i) for i in ticks]
-
-            ax.set_xticks(ticks)
-            ax.set_xticklabels(x_labels, fontsize=9.5)
-            ax.set_yticks(ticks)
-            ax.set_yticklabels(y_labels, fontsize=9.5)
-            ax.set_xlabel("Predicted Label", fontsize=9.5)
-            ax.set_ylabel("True Label", fontsize=9.5)
-            ax.set_title(run_label, fontsize=11, pad=8)
-
-        for empty_idx in range(n_plots, len(flat_axes)):
-            flat_axes[empty_idx].set_visible(False)
-
-        fig.suptitle(split_name.capitalize(), fontsize=13, fontweight="bold", y=1.01)
-
-        out_path = dest_dir / f"ConfusionMatrix_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
-
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save confusion matrices for the test split, falling back to val.
-
-        Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to validate against.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside categorized subfolders.
-
-        Returns:
-            saved_plots: List containing the path to the saved confusion matrix PNG, or empty list.
-
-        Raises:
-            ValueError: If confusion matrix metrics are incomplete or missing from metric_names.
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        modes: list[tuple[Literal["binary", "multiclass"], int]] = []
-        for m in metrics_list:
-            mode, num_classes = self._detect_matrix_mode(m)
-            modes.append((mode, num_classes))
-
-            if metric_names is not None:
-                requested = set(metric_names)
-                required = self._required_keys(mode, num_classes)
-                if not required.issubset(requested):
-                    raise ValueError(
-                        f"metric_names must include all required {mode} confusion matrix "
-                        f"keys to render a confusion matrix."
-                    )
-
-        split_name, valid_matrices = self._resolve_split_matrices(metrics_list, modes)
-        if not valid_matrices:
-            return []
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        first_run_name = metrics_list[0].experiment_name or "0"
-        _, suffix = resolve_run_naming(is_multi, first_run_name)
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
-        )
-
-        out_path = self._render_split_matrices(
-            split_name=split_name,
-            valid_matrices=valid_matrices,
-            dest_dir=dest_dir,
-            suffix=suffix,
-            plt=plt,
-        )
-        return [out_path]

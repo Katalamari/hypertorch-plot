@@ -127,82 +127,6 @@ class BarChartPlotter(Plotter):
 
         return saved_plots
 
-    @staticmethod
-    def _collect_split_metrics(
-        metrics_list: Sequence[ParsedMetrics],
-        targets: Sequence[str],
-        split_name: str,
-    ) -> list[SplitMetricEntry]:
-        """Collect descending ranked `(run_idx, label, score)` entries per metric for one split."""
-        valid_metric_data: list[SplitMetricEntry] = []
-        for var_name in targets:
-            scores: list[RankedSplitScore] = []
-            for run_idx, m in enumerate(metrics_list):
-                val = fetch_last_split_value(m, var_name, split_name)
-                if val is not None:
-                    scores.append((run_idx, resolve_run_label(m, run_idx), val))
-            if scores:
-                scores.sort(key=lambda item: item[2], reverse=True)
-                valid_metric_data.append((var_name, scores))
-        return valid_metric_data
-
-    def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
-        """Calculate dynamic zoom or zero-anchored metric axis bounds."""
-        if not values:
-            return 0.0, 1.0
-
-        min_v, max_v = min(values), max(values)
-        span = max_v - min_v
-
-        if self.zero_baseline or span == 0:
-            low = 0.0 if min_v >= 0 else min_v * 1.15
-            high = max_v * 1.18 if max_v > 0 else 1.0
-            return low, high
-
-        padding = max(span * 0.25, 0.015)
-        low = max(0.0, min_v - padding) if min_v >= 0 else min_v - padding
-        high = max_v + padding * 1.5
-        return low, high
-
-    @staticmethod
-    def _annotate_bars(
-        ax: Any,
-        bars: Any,
-        values: Sequence[float],
-        offset: float,
-        fontsize: float = 8.5,
-        orientation: Literal["horizontal", "vertical"] = "horizontal",
-    ) -> None:
-        """Annotate horizontal/vertical bars."""
-        try:
-            for bar, val in zip(bars, values, strict=True):
-                if np.isnan(val):
-                    continue
-                if orientation == "horizontal":
-                    ax.text(
-                        val + offset,
-                        bar.get_y() + bar.get_height() / 2,
-                        f"{val:.4f}",
-                        va="center",
-                        ha="left",
-                        fontsize=fontsize,
-                        fontweight="bold",
-                    )
-                else:
-                    ax.text(
-                        bar.get_x() + bar.get_width() / 2,
-                        val + offset,
-                        f"{val:.4f}",
-                        va="bottom",
-                        ha="center",
-                        fontsize=fontsize,
-                        fontweight="bold",
-                    )
-        except ValueError as exc:
-            raise ValueError(
-                f"Bar count ({len(bars)}) does not match value count ({len(values)})."
-            ) from exc
-
     def _render_split_collection(
         self,
         split_name: str,
@@ -351,3 +275,79 @@ class BarChartPlotter(Plotter):
         plt.savefig(out_path, dpi=300, bbox_inches="tight")
         plt.close(fig)
         return out_path
+
+    @staticmethod
+    def _collect_split_metrics(
+        metrics_list: Sequence[ParsedMetrics],
+        targets: Sequence[str],
+        split_name: str,
+    ) -> list[SplitMetricEntry]:
+        """Collect descending ranked `(run_idx, label, score)` entries per metric for one split."""
+        valid_metric_data: list[SplitMetricEntry] = []
+        for var_name in targets:
+            scores: list[RankedSplitScore] = []
+            for run_idx, m in enumerate(metrics_list):
+                val = fetch_last_split_value(m, var_name, split_name)
+                if val is not None:
+                    scores.append((run_idx, resolve_run_label(m, run_idx), val))
+            if scores:
+                scores.sort(key=lambda item: item[2], reverse=True)
+                valid_metric_data.append((var_name, scores))
+        return valid_metric_data
+
+    def _resolve_axis_limits(self, values: list[float]) -> tuple[float, float]:
+        """Calculate dynamic zoom or zero-anchored metric axis bounds."""
+        if not values:
+            return 0.0, 1.0
+
+        min_v, max_v = min(values), max(values)
+        span = max_v - min_v
+
+        if self.zero_baseline or span == 0:
+            low = 0.0 if min_v >= 0 else min_v * 1.15
+            high = max_v * 1.18 if max_v > 0 else 1.0
+            return low, high
+
+        padding = max(span * 0.25, 0.015)
+        low = max(0.0, min_v - padding) if min_v >= 0 else min_v - padding
+        high = max_v + padding * 1.5
+        return low, high
+
+    @staticmethod
+    def _annotate_bars(
+        ax: Any,
+        bars: Any,
+        values: Sequence[float],
+        offset: float,
+        fontsize: float = 8.5,
+        orientation: Literal["horizontal", "vertical"] = "horizontal",
+    ) -> None:
+        """Annotate horizontal/vertical bars."""
+        try:
+            for bar, val in zip(bars, values, strict=True):
+                if np.isnan(val):
+                    continue
+                if orientation == "horizontal":
+                    ax.text(
+                        val + offset,
+                        bar.get_y() + bar.get_height() / 2,
+                        f"{val:.4f}",
+                        va="center",
+                        ha="left",
+                        fontsize=fontsize,
+                        fontweight="bold",
+                    )
+                else:
+                    ax.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        val + offset,
+                        f"{val:.4f}",
+                        va="bottom",
+                        ha="center",
+                        fontsize=fontsize,
+                        fontweight="bold",
+                    )
+        except ValueError as exc:
+            raise ValueError(
+                f"Bar count ({len(bars)}) does not match value count ({len(values)})."
+            ) from exc

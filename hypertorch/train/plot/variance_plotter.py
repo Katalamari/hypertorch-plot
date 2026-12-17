@@ -29,23 +29,71 @@ class VariancePlotter(Plotter):
     PRIMARY_SPLIT: str = "test"
     FALLBACK_SPLIT: str = "val"
 
-    @staticmethod
-    def _resolve_model_group(parsed: ParsedMetrics, fallback_idx: int) -> str:
-        """Resolve the canonical model name used to aggregate multiple seeds."""
-        candidates: list[str] = []
-        if parsed.experiment_name:
-            candidates.append(parsed.experiment_name)
-        if parsed.experiment_dir is not None:
-            if parsed.experiment_dir.name:
-                candidates.append(parsed.experiment_dir.name)
-            if parsed.experiment_dir.parent.name:
-                candidates.append(parsed.experiment_dir.parent.name)
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """
+        Render and save multi-seed distribution violin plots for the test split (fallback: val).
 
-        raw_name = next(
-            (c for c in candidates if SEED_SUFFIX_PATTERN.search(c)),
-            candidates[0] if candidates else f"model_{fallback_idx}",
+        Args:
+            metrics: Single ParsedMetrics or sequence of multi-seed metrics to plot.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside a 'plots' subfolder.
+
+        Returns:
+            saved_plots: List containing the path to the saved violin grid PNG, or empty list.
+
+        Raises:
+            ImportError: If matplotlib is not installed.
+        """
+        plt = self._init_charting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+
+        targets = resolve_target_metrics(metrics_list, metric_names)
+        if not targets:
+            return []
+
+        split_name, grouped_data, model_order = self._resolve_split_data(metrics_list, targets)
+        if not grouped_data:
+            return []
+
+        max_seeds = max(len(vals) for m_dict in grouped_data.values() for vals in m_dict.values())
+        if max_seeds < 2:
+            warnings.warn(
+                "VariancePlotter visualizes variance across multiple seeds, but each model "
+                "group currently has only 1 run.",
+                category=UserWarning,
+                stacklevel=2,
+            )
+
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi_group = len(model_order) > 1
+        title_prefix, suffix = resolve_run_naming(is_multi_group, model_order[0])
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=len(metrics_list) > 1,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
         )
-        return clean_experiment_name(raw_name)
+
+        out_path = self._render_violin_grid(
+            targets=targets,
+            grouped_data=grouped_data,
+            model_order=model_order,
+            split_name=split_name,
+            title_prefix=title_prefix,
+            suffix=suffix,
+            dest_dir=dest_dir,
+            plt=plt,
+        )
+        return [out_path]
+
 
     def _plot_metric_panel(
         self,
@@ -222,67 +270,22 @@ class VariancePlotter(Plotter):
         plt.close(fig)
         return out_path
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """
-        Render and save multi-seed distribution violin plots for the test split (fallback: val).
 
-        Args:
-            metrics: Single ParsedMetrics or sequence of multi-seed metrics to plot.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside a 'plots' subfolder.
+    @staticmethod
+    def _resolve_model_group(parsed: ParsedMetrics, fallback_idx: int) -> str:
+        """Resolve the canonical model name used to aggregate multiple seeds."""
+        candidates: list[str] = []
+        if parsed.experiment_name:
+            candidates.append(parsed.experiment_name)
+        if parsed.experiment_dir is not None:
+            if parsed.experiment_dir.name:
+                candidates.append(parsed.experiment_dir.name)
+            if parsed.experiment_dir.parent.name:
+                candidates.append(parsed.experiment_dir.parent.name)
 
-        Returns:
-            saved_plots: List containing the path to the saved violin grid PNG, or empty list.
-
-        Raises:
-            ImportError: If matplotlib is not installed.
-        """
-        plt = self._init_charting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        targets = resolve_target_metrics(metrics_list, metric_names)
-        if not targets:
-            return []
-
-        split_name, grouped_data, model_order = self._resolve_split_data(metrics_list, targets)
-        if not grouped_data:
-            return []
-
-        max_seeds = max(len(vals) for m_dict in grouped_data.values() for vals in m_dict.values())
-        if max_seeds < 2:
-            warnings.warn(
-                "VariancePlotter visualizes variance across multiple seeds, but each model "
-                "group currently has only 1 run.",
-                category=UserWarning,
-                stacklevel=2,
-            )
-
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi_group = len(model_order) > 1
-        title_prefix, suffix = resolve_run_naming(is_multi_group, model_order[0])
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=len(metrics_list) > 1,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
+        raw_name = next(
+            (c for c in candidates if SEED_SUFFIX_PATTERN.search(c)),
+            candidates[0] if candidates else f"model_{fallback_idx}",
         )
+        return clean_experiment_name(raw_name)
 
-        out_path = self._render_violin_grid(
-            targets=targets,
-            grouped_data=grouped_data,
-            model_order=model_order,
-            split_name=split_name,
-            title_prefix=title_prefix,
-            suffix=suffix,
-            dest_dir=dest_dir,
-            plt=plt,
-        )
-        return [out_path]

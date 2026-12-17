@@ -72,183 +72,97 @@ class CurveGraphPlotter(Plotter):
     def _needs_calibration_metrics(self) -> bool:
         return any((self.calibration, self.residuals))
 
-    @staticmethod
-    def _require_keys(requested: set[str] | None, required: set[str], desc: str) -> None:
-        if requested is not None and not required.issubset(requested):
-            raise ValueError(f"metric_names must include all required {desc} keys.")
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
+        """Render and save enabled evaluation curves for test splits (fallback: val)."""
+        plt = self._init_plotting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
 
-    @classmethod
-    def _detect_threshold_count(cls, parsed: ParsedMetrics) -> int:
-        """Detect and validate the number of binary threshold steps logged in ParsedMetrics."""
-        return detect_indexed_metric_count(
-            parsed,
-            cls.THRESHOLD_PATTERN,
-            ("tp_t", "fp_t", "tn_t", "fn_t"),
-            "thresholded confusion metrics (tp_t{k}, fp_t{k}, tn_t{k}, "
-            "fn_t{k} for at least 2 thresholds)",
-            index_group=2,
+        threshold_schemas, calibration_bins = self._validate_curve_requirements(
+            metrics_list, metric_names
         )
 
-    @classmethod
-    def _detect_threshold_schema(cls, parsed: ParsedMetrics) -> tuple[int | None, int]:
-        """Detect binary `(None, n_thresh)` or multiclass `(n_classes, n_thresh)` threshold keys."""
-        names = set(parsed.names())
-        mc_matches = [
-            (int(match.group(2)), int(match.group(3)))
-            for name in names
-            if (match := cls.MULTICLASS_THRESHOLD_PATTERN.match(name)) is not None
-        ]
-        if mc_matches:
-            n_classes = max(c for c, _ in mc_matches) + 1
-            n_thresh = max(t for _, t in mc_matches) + 1
-            expected = {
-                f"{k}_c{c}_t{t}"
-                for c in range(n_classes)
-                for t in range(n_thresh)
-                for k in cls.CONFUSION_KEYS
-            }
-            if n_classes >= 2 and n_thresh >= 2 and expected.issubset(names):
-                return n_classes, n_thresh
-
-            run_id = parsed.experiment_name or "unknown"
-            raise ValueError(
-                f"ParsedMetrics '{run_id}' does not contain complete multiclass thresholded "
-                "confusion metrics (tp_c{c}_t{k}, fp_c{c}_t{k}, tn_c{c}_t{k}, fn_c{c}_t{k} "
-                "for at least 2 classes and 2 thresholds)."
+        thresh_split: str = self.PRIMARY_SPLIT
+        thresh_panels: list[ThresholdPanel] = []
+        if self._needs_threshold_metrics:
+            thresh_split, thresh_panels = resolve_split_with_fallback(
+                lambda s: self._collect_threshold_data(metrics_list, threshold_schemas, s),
+                self.PRIMARY_SPLIT,
+                self.FALLBACK_SPLIT,
             )
 
-        return None, cls._detect_threshold_count(parsed)
+        cal_split: str = self.PRIMARY_SPLIT
+        cal_data: list[CalibrationRunEntry] = []
+        if self._needs_calibration_metrics:
+            cal_split, cal_data = resolve_split_with_fallback(
+                lambda s: self._collect_calibration_data(metrics_list, calibration_bins, s),
+                self.PRIMARY_SPLIT,
+                self.FALLBACK_SPLIT,
+            )
 
-    @classmethod
-    def _detect_calibration_bins(cls, parsed: ParsedMetrics) -> int:
-        """Detect and validate the number of calibration bins logged in ParsedMetrics."""
-        return detect_indexed_metric_count(
-            parsed,
-            cls.CALIBRATION_PATTERN,
-            ("cal_conf_", "cal_acc_"),
-            "calibration metrics (cal_conf_{b}, cal_acc_{b} for at least 2 bins)",
-            index_group=2,
-        )
-
-    @classmethod
-    def _collect_threshold_data(
-        cls,
-        metrics_list: Sequence[ParsedMetrics],
-        threshold_schemas: Sequence[tuple[int | None, int]],
-        split_name: str,
-    ) -> list[ThresholdPanel]:
-        """Extract thresholded TP/FP/TN/FN arrays per panel (binary or multiclass OvR)."""
-        if not metrics_list:
+        if not thresh_panels and not cal_data:
             return []
 
-        n_classes = threshold_schemas[0][0]
-        class_specs: list[tuple[int | None, str | None]] = (
-            [(None, None)]
-            if n_classes is None
-            else [(c_idx, f"Class {c_idx}") for c_idx in range(n_classes)]
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        is_multi = len(metrics_list) > 1
+        title_prefix, suffix = resolve_run_naming(is_multi, metrics_list[0].experiment_name or "0")
+        dest_dir = resolve_dest_dir(
+            plots_dir=plots_dir,
+            is_multi=is_multi,
+            total_runs=len(metrics_list),
+            create_subfolder=create_subfolder,
         )
 
-        panels: list[ThresholdPanel] = []
-        for class_idx, title in class_specs:
-            entries: list[ThresholdRunEntry] = []
-            for idx, (m, (_, n_thresh)) in enumerate(
-                zip(metrics_list, threshold_schemas, strict=True)
-            ):
-                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx)
-                if arrays is not None:
-                    entries.append((resolve_run_label(m, idx), arrays))
-            if entries:
-                panels.append((title, entries))
-
-        return panels
-
-    @classmethod
-    def _fetch_threshold_arrays(
-        cls,
-        parsed: ParsedMetrics,
-        n_thresh: int,
-        split_name: str,
-        class_idx: int | None,
-    ) -> dict[str, np.ndarray] | None:
-        """Fetch TP/FP/TN/FN vectors for a binary run or a single OvR class."""
-        arrays: dict[str, np.ndarray] = {}
-        suffix = f"_c{class_idx}_t" if class_idx is not None else "_t"
-        for k in cls.CONFUSION_KEYS:
-            vec = fetch_split_vector(
-                parsed, [f"{k}{suffix}{i}" for i in range(n_thresh)], split_name
+        saved_plots: list[Path] = []
+        if thresh_panels:
+            threshold_specs: tuple[
+                tuple[bool, Callable[[Any, list[ThresholdRunEntry]], None], str, str],
+                ...,
+            ] = (
+                (self.roc, self._draw_roc_ax, "ROC Curve", "ROC"),
+                (self.pr, self._draw_pr_ax, "Precision-Recall Curve", "PR"),
+                (self.det, self._draw_det_ax, "DET Curve", "DET"),
+                (self.toc, self._draw_toc_ax, "TOC Curve", "TOC"),
+                (
+                    self.cumulative,
+                    self._draw_cumulative_ax,
+                    "Cumulative Distribution / KS",
+                    "Cumulative",
+                ),
             )
-            if vec is None:
-                return None
-            arrays[k] = vec
-        return arrays
+            saved_plots.extend(
+                self._render_threshold_figure(
+                    thresh_panels,
+                    draw_fn,
+                    title,
+                    tag,
+                    thresh_split,
+                    title_prefix,
+                    suffix,
+                    dest_dir,
+                    plt,
+                )
+                for enabled, draw_fn, title, tag in threshold_specs
+                if enabled
+            )
 
-    @classmethod
-    def _collect_calibration_data(
-        cls,
-        metrics_list: Sequence[ParsedMetrics],
-        calibration_bins: Sequence[int],
-        split_name: str,
-    ) -> list[CalibrationRunEntry]:
-        """Extract calibration (confidence, accuracy, optional bin counts & ECE) per run."""
-        collected: list[CalibrationRunEntry] = []
-        for idx, (m, n_bins) in enumerate(zip(metrics_list, calibration_bins, strict=True)):
-            confs = fetch_split_vector(m, [f"cal_conf_{b}" for b in range(n_bins)], split_name)
-            accs = fetch_split_vector(m, [f"cal_acc_{b}" for b in range(n_bins)], split_name)
-            if confs is None or accs is None:
-                continue
-            counts = fetch_split_vector(m, [f"cal_count_{b}" for b in range(n_bins)], split_name)
-            ece = fetch_last_split_value(m, "ece", split_name)
-            collected.append((resolve_run_label(m, idx), confs, accs, counts, ece))
-        return collected
+        if cal_data:
+            for enabled, render_fn in (
+                (self.calibration, self._render_calibration),
+                (self.residuals, self._render_residuals),
+            ):
+                if enabled:
+                    saved_plots.append(
+                        render_fn(cal_data, cal_split, title_prefix, suffix, dest_dir, plt)
+                    )
 
-    def _run_style(self, idx: int) -> tuple[str, str]:
-        return (
-            self.colourblind_palette[idx % len(self.colourblind_palette)],
-            self.marker_succession[idx % len(self.marker_succession)],
-        )
-
-    @staticmethod
-    def _safe_div(num: np.ndarray, den: np.ndarray, default: float = 0.0) -> np.ndarray:
-        return np.divide(num, den, out=np.full_like(num, default, dtype=float), where=den != 0)
-
-    @staticmethod
-    def _trapezoid_area(y: np.ndarray, x: np.ndarray) -> float:
-        """Compute area under curve via the trapezoidal rule (NumPy 1.x & 2.x safe)."""
-        return float(np.sum(0.5 * (y[1:] + y[:-1]) * (x[1:] - x[:-1])))
-
-    @staticmethod
-    def _ece_label(run_label: str, ece: float | None) -> str:
-        return f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
-
-    @staticmethod
-    def _style_ax(
-        ax: Any,
-        xlabel: str,
-        ylabel: str,
-        *,
-        xlim: tuple[float, float] | None = (0.0, 1.0),
-        ylim: tuple[float, float] | None = (0.0, 1.02),
-        legend_loc: str | None = None,
-    ) -> None:
-        if xlim is not None:
-            ax.set_xlim(*xlim)
-        if ylim is not None:
-            ax.set_ylim(*ylim)
-        if xlabel:
-            ax.set_xlabel(xlabel)
-        ax.set_ylabel(ylabel)
-        if legend_loc is not None:
-            ax.legend(loc=legend_loc, framealpha=0.85)
-
-    @staticmethod
-    def _save_figure(
-        fig: Any, dest_dir: Path, tag: str, split_name: str, suffix: str, plt: Any
-    ) -> Path:
-        out_path = dest_dir / f"CurveGraph_{tag}_{split_name}_{suffix}.png"
-        plt.tight_layout()
-        plt.savefig(out_path, dpi=300, bbox_inches="tight")
-        plt.close(fig)
-        return out_path
+        return saved_plots
 
     def _validate_curve_requirements(
         self,
@@ -293,6 +207,12 @@ class CurveGraphPlotter(Plotter):
             )
 
         return threshold_schemas, calibration_bins
+
+    def _run_style(self, idx: int) -> tuple[str, str]:
+        return (
+            self.colourblind_palette[idx % len(self.colourblind_palette)],
+            self.marker_succession[idx % len(self.marker_succession)],
+        )
 
     def _render_threshold_figure(
         self,
@@ -601,94 +521,174 @@ class CurveGraphPlotter(Plotter):
         self._style_ax(ax_cnt, "Mean Predicted Confidence", "Sample Count", ylim=None)
         return self._save_figure(fig, dest_dir, "Residuals", split_name, suffix, plt)
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
-        """Render and save enabled evaluation curves for test splits (fallback: val)."""
-        plt = self._init_plotting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-
-        threshold_schemas, calibration_bins = self._validate_curve_requirements(
-            metrics_list, metric_names
+    @classmethod
+    def _detect_threshold_count(cls, parsed: ParsedMetrics) -> int:
+        """Detect and validate the number of binary threshold steps logged in ParsedMetrics."""
+        return detect_indexed_metric_count(
+            parsed,
+            cls.THRESHOLD_PATTERN,
+            ("tp_t", "fp_t", "tn_t", "fn_t"),
+            "thresholded confusion metrics (tp_t{k}, fp_t{k}, tn_t{k}, "
+            "fn_t{k} for at least 2 thresholds)",
+            index_group=2,
         )
 
-        thresh_split: str = self.PRIMARY_SPLIT
-        thresh_panels: list[ThresholdPanel] = []
-        if self._needs_threshold_metrics:
-            thresh_split, thresh_panels = resolve_split_with_fallback(
-                lambda s: self._collect_threshold_data(metrics_list, threshold_schemas, s),
-                self.PRIMARY_SPLIT,
-                self.FALLBACK_SPLIT,
+    @classmethod
+    def _detect_threshold_schema(cls, parsed: ParsedMetrics) -> tuple[int | None, int]:
+        """Detect binary `(None, n_thresh)` or multiclass `(n_classes, n_thresh)` threshold keys."""
+        names = set(parsed.names())
+        mc_matches = [
+            (int(match.group(2)), int(match.group(3)))
+            for name in names
+            if (match := cls.MULTICLASS_THRESHOLD_PATTERN.match(name)) is not None
+        ]
+        if mc_matches:
+            n_classes = max(c for c, _ in mc_matches) + 1
+            n_thresh = max(t for _, t in mc_matches) + 1
+            expected = {
+                f"{k}_c{c}_t{t}"
+                for c in range(n_classes)
+                for t in range(n_thresh)
+                for k in cls.CONFUSION_KEYS
+            }
+            if n_classes >= 2 and n_thresh >= 2 and expected.issubset(names):
+                return n_classes, n_thresh
+
+            run_id = parsed.experiment_name or "unknown"
+            raise ValueError(
+                f"ParsedMetrics '{run_id}' does not contain complete multiclass thresholded "
+                "confusion metrics (tp_c{c}_t{k}, fp_c{c}_t{k}, tn_c{c}_t{k}, fn_c{c}_t{k} "
+                "for at least 2 classes and 2 thresholds)."
             )
 
-        cal_split: str = self.PRIMARY_SPLIT
-        cal_data: list[CalibrationRunEntry] = []
-        if self._needs_calibration_metrics:
-            cal_split, cal_data = resolve_split_with_fallback(
-                lambda s: self._collect_calibration_data(metrics_list, calibration_bins, s),
-                self.PRIMARY_SPLIT,
-                self.FALLBACK_SPLIT,
-            )
+        return None, cls._detect_threshold_count(parsed)
 
-        if not thresh_panels and not cal_data:
+    @classmethod
+    def _detect_calibration_bins(cls, parsed: ParsedMetrics) -> int:
+        """Detect and validate the number of calibration bins logged in ParsedMetrics."""
+        return detect_indexed_metric_count(
+            parsed,
+            cls.CALIBRATION_PATTERN,
+            ("cal_conf_", "cal_acc_"),
+            "calibration metrics (cal_conf_{b}, cal_acc_{b} for at least 2 bins)",
+            index_group=2,
+        )
+
+    @classmethod
+    def _collect_threshold_data(
+        cls,
+        metrics_list: Sequence[ParsedMetrics],
+        threshold_schemas: Sequence[tuple[int | None, int]],
+        split_name: str,
+    ) -> list[ThresholdPanel]:
+        """Extract thresholded TP/FP/TN/FN arrays per panel (binary or multiclass OvR)."""
+        if not metrics_list:
             return []
 
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        is_multi = len(metrics_list) > 1
-        title_prefix, suffix = resolve_run_naming(is_multi, metrics_list[0].experiment_name or "0")
-        dest_dir = resolve_dest_dir(
-            plots_dir=plots_dir,
-            is_multi=is_multi,
-            total_runs=len(metrics_list),
-            create_subfolder=create_subfolder,
+        n_classes = threshold_schemas[0][0]
+        class_specs: list[tuple[int | None, str | None]] = (
+            [(None, None)]
+            if n_classes is None
+            else [(c_idx, f"Class {c_idx}") for c_idx in range(n_classes)]
         )
 
-        saved_plots: list[Path] = []
-        if thresh_panels:
-            threshold_specs: tuple[
-                tuple[bool, Callable[[Any, list[ThresholdRunEntry]], None], str, str],
-                ...,
-            ] = (
-                (self.roc, self._draw_roc_ax, "ROC Curve", "ROC"),
-                (self.pr, self._draw_pr_ax, "Precision-Recall Curve", "PR"),
-                (self.det, self._draw_det_ax, "DET Curve", "DET"),
-                (self.toc, self._draw_toc_ax, "TOC Curve", "TOC"),
-                (
-                    self.cumulative,
-                    self._draw_cumulative_ax,
-                    "Cumulative Distribution / KS",
-                    "Cumulative",
-                ),
-            )
-            saved_plots.extend(
-                self._render_threshold_figure(
-                    thresh_panels,
-                    draw_fn,
-                    title,
-                    tag,
-                    thresh_split,
-                    title_prefix,
-                    suffix,
-                    dest_dir,
-                    plt,
-                )
-                for enabled, draw_fn, title, tag in threshold_specs
-                if enabled
-            )
-
-        if cal_data:
-            for enabled, render_fn in (
-                (self.calibration, self._render_calibration),
-                (self.residuals, self._render_residuals),
+        panels: list[ThresholdPanel] = []
+        for class_idx, title in class_specs:
+            entries: list[ThresholdRunEntry] = []
+            for idx, (m, (_, n_thresh)) in enumerate(
+                zip(metrics_list, threshold_schemas, strict=True)
             ):
-                if enabled:
-                    saved_plots.append(
-                        render_fn(cal_data, cal_split, title_prefix, suffix, dest_dir, plt)
-                    )
+                arrays = cls._fetch_threshold_arrays(m, n_thresh, split_name, class_idx)
+                if arrays is not None:
+                    entries.append((resolve_run_label(m, idx), arrays))
+            if entries:
+                panels.append((title, entries))
 
-        return saved_plots
+        return panels
+
+    @classmethod
+    def _fetch_threshold_arrays(
+        cls,
+        parsed: ParsedMetrics,
+        n_thresh: int,
+        split_name: str,
+        class_idx: int | None,
+    ) -> dict[str, np.ndarray] | None:
+        """Fetch TP/FP/TN/FN vectors for a binary run or a single OvR class."""
+        arrays: dict[str, np.ndarray] = {}
+        suffix = f"_c{class_idx}_t" if class_idx is not None else "_t"
+        for k in cls.CONFUSION_KEYS:
+            vec = fetch_split_vector(
+                parsed, [f"{k}{suffix}{i}" for i in range(n_thresh)], split_name
+            )
+            if vec is None:
+                return None
+            arrays[k] = vec
+        return arrays
+
+    @classmethod
+    def _collect_calibration_data(
+        cls,
+        metrics_list: Sequence[ParsedMetrics],
+        calibration_bins: Sequence[int],
+        split_name: str,
+    ) -> list[CalibrationRunEntry]:
+        """Extract calibration (confidence, accuracy, optional bin counts & ECE) per run."""
+        collected: list[CalibrationRunEntry] = []
+        for idx, (m, n_bins) in enumerate(zip(metrics_list, calibration_bins, strict=True)):
+            confs = fetch_split_vector(m, [f"cal_conf_{b}" for b in range(n_bins)], split_name)
+            accs = fetch_split_vector(m, [f"cal_acc_{b}" for b in range(n_bins)], split_name)
+            if confs is None or accs is None:
+                continue
+            counts = fetch_split_vector(m, [f"cal_count_{b}" for b in range(n_bins)], split_name)
+            ece = fetch_last_split_value(m, "ece", split_name)
+            collected.append((resolve_run_label(m, idx), confs, accs, counts, ece))
+        return collected
+
+    @staticmethod
+    def _require_keys(requested: set[str] | None, required: set[str], desc: str) -> None:
+        if requested is not None and not required.issubset(requested):
+            raise ValueError(f"metric_names must include all required {desc} keys.")
+
+    @staticmethod
+    def _safe_div(num: np.ndarray, den: np.ndarray, default: float = 0.0) -> np.ndarray:
+        return np.divide(num, den, out=np.full_like(num, default, dtype=float), where=den != 0)
+
+    @staticmethod
+    def _trapezoid_area(y: np.ndarray, x: np.ndarray) -> float:
+        """Compute area under curve via the trapezoidal rule (NumPy 1.x & 2.x safe)."""
+        return float(np.sum(0.5 * (y[1:] + y[:-1]) * (x[1:] - x[:-1])))
+
+    @staticmethod
+    def _ece_label(run_label: str, ece: float | None) -> str:
+        return f"{run_label} (ECE = {ece:.4f})" if ece is not None else run_label
+
+    @staticmethod
+    def _style_ax(
+        ax: Any,
+        xlabel: str,
+        ylabel: str,
+        *,
+        xlim: tuple[float, float] | None = (0.0, 1.0),
+        ylim: tuple[float, float] | None = (0.0, 1.02),
+        legend_loc: str | None = None,
+    ) -> None:
+        if xlim is not None:
+            ax.set_xlim(*xlim)
+        if ylim is not None:
+            ax.set_ylim(*ylim)
+        if xlabel:
+            ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        if legend_loc is not None:
+            ax.legend(loc=legend_loc, framealpha=0.85)
+
+    @staticmethod
+    def _save_figure(
+        fig: Any, dest_dir: Path, tag: str, split_name: str, suffix: str, plt: Any
+    ) -> Path:
+        out_path = dest_dir / f"CurveGraph_{tag}_{split_name}_{suffix}.png"
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        return out_path

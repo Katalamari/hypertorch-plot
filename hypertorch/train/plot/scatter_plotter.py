@@ -25,98 +25,81 @@ class ScatterPlotter(Plotter):
     Generates composite Train vs. Val scatter plots across models with y = x reference lines.
     """
 
-    @classmethod
-    def _collect_generalization_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        targets: list[str],
-    ) -> dict[str, dict[int, tuple[str, float, float]]]:
+    def plot(
+        self,
+        metrics: ParsedMetrics | Sequence[ParsedMetrics],
+        metric_names: list[str] | None = None,
+        output_dir: str | Path | None = None,
+        create_subfolder: bool = True,
+    ) -> list[Path]:
         """
-        Extract final train and validation values for each metric across runs.
-
-        Warns if an experiment run contains train but no val, or val but no train.
+        Render Train vs. Val generalization scatter subplots across models for each target metric.
 
         Args:
-            metrics_list: List of parsed experiment metrics.
-            targets: Target metric variables to extract.
+            metrics: Single ParsedMetrics or sequence of metrics to plot.
+            metric_names: Optional subset of metric variables to plot.
+            output_dir: Optional destination path for plot outputs.
+            create_subfolder: Whether to save inside categorized subfolders.
 
         Returns:
-            metric_data: Mapping of metric name to run index and (label, train_val, val_val).
+            saved_plots: List of file paths to saved scatter plot PNG files.
+
+        Raises:
+            ImportError: If matplotlib is not installed.
+            ValueError: If metrics validation fails or no valid data is found.
         """
-        metric_data: dict[str, dict[int, tuple[str, float, float]]] = {}
+        plt = self._init_plotting()
+        metrics_list = normalize_metrics(metrics)
+        validate_metrics_list(metrics_list)
+        targets = resolve_target_metrics(metrics_list, metric_names)
 
-        for var_name in targets:
-            run_matches: dict[int, tuple[str, float, float]] = {}
+        if not targets:
+            return []
 
-            for run_idx, m in enumerate(metrics_list):
-                if var_name not in m:
-                    continue
+        metric_data = self._collect_generalization_data(metrics_list, targets)
+        if not metric_data:
+            return []
 
-                df = m.fetch(var_name)
-                splits = [str(s) for s in df["split"].unique()]
-                train_split = find_matching_split(splits, "train", exact_aliases=("train",))
-                val_split = find_matching_split(splits, "val", exact_aliases=("val", "validation"))
-                run_label = m.experiment_name or f"run_{run_idx}"
+        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
+        palette = self.colourblind_palette
 
-                if train_split is not None and val_split is None:
-                    warnings.warn(
-                        f"Experiment '{run_label}' has '{train_split}' split for metric "
-                        f"'{var_name}' but no validation split. Skipping run for this metric.",
-                        category=UserWarning,
-                        stacklevel=2,
-                    )
-                    continue
+        comparison_metrics, single_run_metrics = self._partition_metrics(metric_data)
+        saved_plots: list[Path] = []
 
-                if val_split is not None and train_split is None:
-                    warnings.warn(
-                        f"Experiment '{run_label}' has '{val_split}' split for metric "
-                        f"'{var_name}' but no training split. Skipping run for this metric.",
-                        category=UserWarning,
-                        stacklevel=2,
-                    )
-                    continue
-
-                if train_split is None or val_split is None:
-                    continue
-
-                final_train = fetch_last_split_value(m, var_name, "train", exact_aliases=("train",))
-                final_val = fetch_last_split_value(
-                    m, var_name, "val", exact_aliases=("val", "validation")
+        if comparison_metrics:
+            saved_plots.extend(
+                self._render_metric_group(
+                    metrics_to_plot=comparison_metrics,
+                    metric_data=metric_data,
+                    title_prefix="Comparison",
+                    file_stem="comparison",
+                    plots_dir=plots_dir,
+                    total_runs=len(metrics_list),
+                    palette=palette,
+                    plt=plt,
+                    is_comparison=True,
+                    create_subfolder=create_subfolder,
                 )
-                if final_train is None or final_val is None:
-                    continue
+            )
 
-                run_matches[run_idx] = (run_label, final_train, final_val)
+        for run_idx, r_metrics in single_run_metrics.items():
+            run_label = metrics_list[run_idx].experiment_name or f"run_{run_idx}"
+            saved_plots.extend(
+                self._render_metric_group(
+                    metrics_to_plot=r_metrics,
+                    metric_data=metric_data,
+                    title_prefix=f"Experiment {run_label}",
+                    file_stem=run_label,
+                    plots_dir=plots_dir,
+                    total_runs=len(metrics_list),
+                    palette=palette,
+                    plt=plt,
+                    is_comparison=False,
+                    create_subfolder=create_subfolder,
+                )
+            )
 
-            if run_matches:
-                metric_data[var_name] = run_matches
-
-        return metric_data
-
-    @staticmethod
-    def _partition_metrics(
-        metric_data: dict[str, dict[int, tuple[str, float, float]]],
-    ) -> tuple[list[str], dict[int, list[str]]]:
-        """
-        Partition metrics into multi-run comparisons and single-run metrics.
-
-        Args:
-            metric_data: Mapping of metric names to per-run evaluation points.
-
-        Returns:
-            partitions: Tuple of (comparison_metrics, single_run_metrics_by_run_index).
-        """
-        comparison_metrics: list[str] = []
-        single_run_metrics: dict[int, list[str]] = {}
-
-        for var_name, runs in metric_data.items():
-            if len(runs) >= 2:
-                comparison_metrics.append(var_name)
-            else:
-                run_idx = next(iter(runs.keys()))
-                single_run_metrics.setdefault(run_idx, []).append(var_name)
-
-        return comparison_metrics, single_run_metrics
+        return saved_plots
 
     def _render_subplot(
         self,
@@ -284,78 +267,95 @@ class ScatterPlotter(Plotter):
 
         return saved_plots
 
-    def plot(
-        self,
-        metrics: ParsedMetrics | Sequence[ParsedMetrics],
-        metric_names: list[str] | None = None,
-        output_dir: str | Path | None = None,
-        create_subfolder: bool = True,
-    ) -> list[Path]:
+    @classmethod
+    def _collect_generalization_data(
+        cls,
+        metrics_list: list[ParsedMetrics],
+        targets: list[str],
+    ) -> dict[str, dict[int, tuple[str, float, float]]]:
         """
-        Render Train vs. Val generalization scatter subplots across models for each target metric.
+        Extract final train and validation values for each metric across runs.
+
+        Warns if an experiment run contains train but no val, or val but no train.
 
         Args:
-            metrics: Single ParsedMetrics or sequence of metrics to plot.
-            metric_names: Optional subset of metric variables to plot.
-            output_dir: Optional destination path for plot outputs.
-            create_subfolder: Whether to save inside categorized subfolders.
+            metrics_list: List of parsed experiment metrics.
+            targets: Target metric variables to extract.
 
         Returns:
-            saved_plots: List of file paths to saved scatter plot PNG files.
-
-        Raises:
-            ImportError: If matplotlib is not installed.
-            ValueError: If metrics validation fails or no valid data is found.
+            metric_data: Mapping of metric name to run index and (label, train_val, val_val).
         """
-        plt = self._init_plotting()
-        metrics_list = normalize_metrics(metrics)
-        validate_metrics_list(metrics_list)
-        targets = resolve_target_metrics(metrics_list, metric_names)
+        metric_data: dict[str, dict[int, tuple[str, float, float]]] = {}
 
-        if not targets:
-            return []
+        for var_name in targets:
+            run_matches: dict[int, tuple[str, float, float]] = {}
 
-        metric_data = self._collect_generalization_data(metrics_list, targets)
-        if not metric_data:
-            return []
+            for run_idx, m in enumerate(metrics_list):
+                if var_name not in m:
+                    continue
 
-        plots_dir = resolve_plots_dir(metrics_list, output_dir, create_subfolder)
-        palette = self.colourblind_palette
+                df = m.fetch(var_name)
+                splits = [str(s) for s in df["split"].unique()]
+                train_split = find_matching_split(splits, "train", exact_aliases=("train",))
+                val_split = find_matching_split(splits, "val", exact_aliases=("val", "validation"))
+                run_label = m.experiment_name or f"run_{run_idx}"
 
-        comparison_metrics, single_run_metrics = self._partition_metrics(metric_data)
-        saved_plots: list[Path] = []
+                if train_split is not None and val_split is None:
+                    warnings.warn(
+                        f"Experiment '{run_label}' has '{train_split}' split for metric "
+                        f"'{var_name}' but no validation split. Skipping run for this metric.",
+                        category=UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
 
-        if comparison_metrics:
-            saved_plots.extend(
-                self._render_metric_group(
-                    metrics_to_plot=comparison_metrics,
-                    metric_data=metric_data,
-                    title_prefix="Comparison",
-                    file_stem="comparison",
-                    plots_dir=plots_dir,
-                    total_runs=len(metrics_list),
-                    palette=palette,
-                    plt=plt,
-                    is_comparison=True,
-                    create_subfolder=create_subfolder,
+                if val_split is not None and train_split is None:
+                    warnings.warn(
+                        f"Experiment '{run_label}' has '{val_split}' split for metric "
+                        f"'{var_name}' but no training split. Skipping run for this metric.",
+                        category=UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
+
+                if train_split is None or val_split is None:
+                    continue
+
+                final_train = fetch_last_split_value(m, var_name, "train", exact_aliases=("train",))
+                final_val = fetch_last_split_value(
+                    m, var_name, "val", exact_aliases=("val", "validation")
                 )
-            )
+                if final_train is None or final_val is None:
+                    continue
 
-        for run_idx, r_metrics in single_run_metrics.items():
-            run_label = metrics_list[run_idx].experiment_name or f"run_{run_idx}"
-            saved_plots.extend(
-                self._render_metric_group(
-                    metrics_to_plot=r_metrics,
-                    metric_data=metric_data,
-                    title_prefix=f"Experiment {run_label}",
-                    file_stem=run_label,
-                    plots_dir=plots_dir,
-                    total_runs=len(metrics_list),
-                    palette=palette,
-                    plt=plt,
-                    is_comparison=False,
-                    create_subfolder=create_subfolder,
-                )
-            )
+                run_matches[run_idx] = (run_label, final_train, final_val)
 
-        return saved_plots
+            if run_matches:
+                metric_data[var_name] = run_matches
+
+        return metric_data
+
+    @staticmethod
+    def _partition_metrics(
+        metric_data: dict[str, dict[int, tuple[str, float, float]]],
+    ) -> tuple[list[str], dict[int, list[str]]]:
+        """
+        Partition metrics into multi-run comparisons and single-run metrics.
+
+        Args:
+            metric_data: Mapping of metric names to per-run evaluation points.
+
+        Returns:
+            partitions: Tuple of (comparison_metrics, single_run_metrics_by_run_index).
+        """
+        comparison_metrics: list[str] = []
+        single_run_metrics: dict[int, list[str]] = {}
+
+        for var_name, runs in metric_data.items():
+            if len(runs) >= 2:
+                comparison_metrics.append(var_name)
+            else:
+                run_idx = next(iter(runs.keys()))
+                single_run_metrics.setdefault(run_idx, []).append(var_name)
+
+        return comparison_metrics, single_run_metrics

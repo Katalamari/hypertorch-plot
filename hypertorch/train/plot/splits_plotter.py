@@ -63,104 +63,6 @@ class SplitsPlotter(Plotter):
         self.score_groups: bool = score_groups
         self.dataset_splits: bool = dataset_splits
 
-    @classmethod
-    def _detect_group_count(cls, parsed: ParsedMetrics) -> int:
-        """Detect and validate the number of score groups logged in ParsedMetrics."""
-        return detect_indexed_metric_count(
-            parsed,
-            cls.SCORE_GROUP_PATTERN,
-            ("split_pos_", "split_neg_"),
-            "score-group metrics (split_pos_{g}, split_neg_{g} for at least 2 groups)",
-            index_group=2,
-        )
-
-    @classmethod
-    def _detect_class_count(cls, parsed: ParsedMetrics) -> int:
-        """Detect and validate the number of dataset-split class counters in ParsedMetrics."""
-        return detect_indexed_metric_count(
-            parsed,
-            cls.CLASS_COUNT_PATTERN,
-            ("split_class_",),
-            "dataset-split class counts (split_class_{c} for at least 2 classes)",
-            index_group=1,
-        )
-
-    @classmethod
-    def _resolve_score_group_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        group_counts: list[int],
-    ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray]]]:
-        """Collect score-group counts from the primary (test) split, falling back to val."""
-        return resolve_split_with_fallback(
-            lambda split: cls._collect_score_group_data(metrics_list, group_counts, split),
-            cls.PRIMARY_SPLIT,
-            cls.FALLBACK_SPLIT,
-        )
-
-    @classmethod
-    def _collect_score_group_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        group_counts: list[int],
-        split_name: str,
-    ) -> list[tuple[str, np.ndarray, np.ndarray]]:
-        """Extract (label, neg_counts, pos_counts) per run containing the split."""
-        collected: list[tuple[str, np.ndarray, np.ndarray]] = []
-        for idx, (m, n_groups) in enumerate(zip(metrics_list, group_counts, strict=True)):
-            extracted = cls._extract_run_score_groups(m, n_groups, split_name)
-            if extracted is not None:
-                neg_counts, pos_counts = extracted
-                label = m.experiment_name or f"run_{idx}"
-                collected.append((label, neg_counts, pos_counts))
-        return collected
-
-    @classmethod
-    def _extract_run_score_groups(
-        cls,
-        parsed: ParsedMetrics,
-        n_groups: int,
-        split_name: str,
-    ) -> tuple[np.ndarray, np.ndarray] | None:
-        """Extract (neg_counts, pos_counts) arrays for a single run and split."""
-        neg = fetch_split_vector(parsed, [f"split_neg_{g}" for g in range(n_groups)], split_name)
-        if neg is None:
-            return None
-        pos = fetch_split_vector(parsed, [f"split_pos_{g}" for g in range(n_groups)], split_name)
-        if pos is None:
-            return None
-        return neg, pos
-
-    @classmethod
-    def _collect_dataset_split_data(
-        cls,
-        metrics_list: list[ParsedMetrics],
-        class_counts: list[int],
-    ) -> list[tuple[str, dict[str, np.ndarray]]]:
-        """Extract per-split class count vectors across train, val, and test for each run."""
-        collected: list[tuple[str, dict[str, np.ndarray]]] = []
-        for idx, (m, n_classes) in enumerate(zip(metrics_list, class_counts, strict=True)):
-            split_map = cls._extract_run_dataset_splits(m, n_classes)
-            if split_map:
-                label = m.experiment_name or f"run_{idx}"
-                collected.append((label, split_map))
-        return collected
-
-    @classmethod
-    def _extract_run_dataset_splits(
-        cls,
-        parsed: ParsedMetrics,
-        n_classes: int,
-    ) -> dict[str, np.ndarray]:
-        """Extract class count arrays for every available split in (train, val, test)."""
-        split_map: dict[str, np.ndarray] = {}
-        keys = [f"split_class_{c}" for c in range(n_classes)]
-        for split_name in cls.DATASET_SPLITS:
-            counts = fetch_split_vector(parsed, keys, split_name)
-            if counts is not None:
-                split_map[split_name] = counts
-        return split_map
-
     def _render_score_groups(
         self,
         data: list[tuple[str, np.ndarray, np.ndarray]],
@@ -486,3 +388,101 @@ class SplitsPlotter(Plotter):
                 )
 
         return saved_plots
+
+    @classmethod
+    def _detect_group_count(cls, parsed: ParsedMetrics) -> int:
+        """Detect and validate the number of score groups logged in ParsedMetrics."""
+        return detect_indexed_metric_count(
+            parsed,
+            cls.SCORE_GROUP_PATTERN,
+            ("split_pos_", "split_neg_"),
+            "score-group metrics (split_pos_{g}, split_neg_{g} for at least 2 groups)",
+            index_group=2,
+        )
+
+    @classmethod
+    def _detect_class_count(cls, parsed: ParsedMetrics) -> int:
+        """Detect and validate the number of dataset-split class counters in ParsedMetrics."""
+        return detect_indexed_metric_count(
+            parsed,
+            cls.CLASS_COUNT_PATTERN,
+            ("split_class_",),
+            "dataset-split class counts (split_class_{c} for at least 2 classes)",
+            index_group=1,
+        )
+
+    @classmethod
+    def _resolve_score_group_data(
+        cls,
+        metrics_list: list[ParsedMetrics],
+        group_counts: list[int],
+    ) -> tuple[str, list[tuple[str, np.ndarray, np.ndarray]]]:
+        """Collect score-group counts from the primary (test) split, falling back to val."""
+        return resolve_split_with_fallback(
+            lambda split: cls._collect_score_group_data(metrics_list, group_counts, split),
+            cls.PRIMARY_SPLIT,
+            cls.FALLBACK_SPLIT,
+        )
+
+    @classmethod
+    def _collect_score_group_data(
+        cls,
+        metrics_list: list[ParsedMetrics],
+        group_counts: list[int],
+        split_name: str,
+    ) -> list[tuple[str, np.ndarray, np.ndarray]]:
+        """Extract (label, neg_counts, pos_counts) per run containing the split."""
+        collected: list[tuple[str, np.ndarray, np.ndarray]] = []
+        for idx, (m, n_groups) in enumerate(zip(metrics_list, group_counts, strict=True)):
+            extracted = cls._extract_run_score_groups(m, n_groups, split_name)
+            if extracted is not None:
+                neg_counts, pos_counts = extracted
+                label = m.experiment_name or f"run_{idx}"
+                collected.append((label, neg_counts, pos_counts))
+        return collected
+
+    @classmethod
+    def _extract_run_score_groups(
+        cls,
+        parsed: ParsedMetrics,
+        n_groups: int,
+        split_name: str,
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Extract (neg_counts, pos_counts) arrays for a single run and split."""
+        neg = fetch_split_vector(parsed, [f"split_neg_{g}" for g in range(n_groups)], split_name)
+        if neg is None:
+            return None
+        pos = fetch_split_vector(parsed, [f"split_pos_{g}" for g in range(n_groups)], split_name)
+        if pos is None:
+            return None
+        return neg, pos
+
+    @classmethod
+    def _collect_dataset_split_data(
+        cls,
+        metrics_list: list[ParsedMetrics],
+        class_counts: list[int],
+    ) -> list[tuple[str, dict[str, np.ndarray]]]:
+        """Extract per-split class count vectors across train, val, and test for each run."""
+        collected: list[tuple[str, dict[str, np.ndarray]]] = []
+        for idx, (m, n_classes) in enumerate(zip(metrics_list, class_counts, strict=True)):
+            split_map = cls._extract_run_dataset_splits(m, n_classes)
+            if split_map:
+                label = m.experiment_name or f"run_{idx}"
+                collected.append((label, split_map))
+        return collected
+
+    @classmethod
+    def _extract_run_dataset_splits(
+        cls,
+        parsed: ParsedMetrics,
+        n_classes: int,
+    ) -> dict[str, np.ndarray]:
+        """Extract class count arrays for every available split in (train, val, test)."""
+        split_map: dict[str, np.ndarray] = {}
+        keys = [f"split_class_{c}" for c in range(n_classes)]
+        for split_name in cls.DATASET_SPLITS:
+            counts = fetch_split_vector(parsed, keys, split_name)
+            if counts is not None:
+                split_map[split_name] = counts
+        return split_map
